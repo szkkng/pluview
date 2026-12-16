@@ -34,3 +34,7 @@ test "reject missing, extra or invalid paths" {
     try testing.expect(pluginPath(&.{ "pluview", "a.vst3" }) == null);
     try testing.expect(pluginPath(&.{ "pluview", "-x.clap" }) == null);
 }
+
+test {
+    _ = @import("platform/objc.zig");
+}
