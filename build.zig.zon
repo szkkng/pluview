@@ -2,11 +2,11 @@
     .name = .pluview,
     .version = "0.0.0",
     .fingerprint = 0xe0b9db59e12af139, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.18.0-dev.1813+f034c7617",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .clap_zig = .{
-            .url = "git+https://github.com/szkkng/clap-zig#8426664437950b4451e9cb36985f04f2726ed005",
-            .hash = "clap_zig-0.0.0-R8InxO-qAAC8pEgvzj-imQfy26a4ig44n8KalG1d01e2",
+            .url = "git+https://github.com/szkkng/clap-zig?ref=zig-0.17.x#98f206433e53643a3a6bc471cb005e205d70d312",
+            .hash = "clap_zig-0.1.1-R8InxB6qAAAMK5AA_fwjQAQLoQMVqbxpGjKUz_EESn19",
         },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md" },

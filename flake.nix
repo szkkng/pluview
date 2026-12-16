@@ -15,7 +15,7 @@
     }:
     let
       forAllSystems =
-        f: builtins.mapAttrs (system: pkgs: f pkgs zig.packages.${system}.nightly) nixpkgs.legacyPackages;
+        f: builtins.mapAttrs (system: pkgs: f pkgs zig.packages.${system}.default) nixpkgs.legacyPackages;
     in
     {
       devShells = forAllSystems (
