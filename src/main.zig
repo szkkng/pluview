@@ -1,5 +1,7 @@
 const std = @import("std");
 const testing = std.testing;
+const mac = @import("platform/macos.zig");
+const objc = @import("platform/objc.zig");
 
 pub fn main(init: std.process.Init) !u8 {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
@@ -10,8 +12,29 @@ pub fn main(init: std.process.Init) !u8 {
         return if (help) 0 else 2;
     };
 
-    std.debug.print("{s}\n", .{plugin_path});
+    const pool = objc.pushPool();
+    defer objc.popPool(pool);
+
+    preview(init, plugin_path) catch |err| {
+        const reason: [*:0]const u8 = switch (err) {
+            error.FileNotFound => "File not found",
+            error.InvalidBundle => "No executable found in bundle",
+            error.LibraryLoadFailed => std.c.dlerror() orelse "Could not load executable",
+            else => @errorName(err),
+        };
+        std.log.err("{s}: {s}", .{ plugin_path, reason });
+        return 1;
+    };
     return 0;
+}
+
+fn preview(init: std.process.Init, plugin_path: []const u8) !void {
+    const path = try std.Io.Dir.cwd().realPathFileAlloc(init.io, plugin_path, init.arena.allocator());
+    const executable = try mac.executablePath(init.io, path);
+    var lib = std.DynLib.openZ(executable) catch return error.LibraryLoadFailed;
+    defer lib.close();
+
+    std.debug.print("Plugin: {s}\nExecutable: {s}\n", .{ path, executable });
 }
 
 fn pluginPath(args: []const [:0]const u8) ?[:0]const u8 {
@@ -36,5 +59,6 @@ test "reject missing, extra or invalid paths" {
 }
 
 test {
-    _ = @import("platform/objc.zig");
+    _ = mac;
+    _ = objc;
 }
