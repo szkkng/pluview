@@ -5,8 +5,9 @@ lib: std.DynLib,
 entry: *const clap.PluginEntry,
 /// Owned by the plugin and valid until `close` is called.
 descriptor: *const clap.Plugin.Descriptor,
+instance: *const clap.Plugin,
 
-pub fn open(path: [*:0]const u8, executable: [*:0]const u8) !@This() {
+pub fn open(path: [*:0]const u8, executable: [*:0]const u8, host: *const clap.Host) !@This() {
     var lib = std.DynLib.openZ(executable) catch return error.LibraryLoadFailed;
     errdefer lib.close();
 
@@ -23,10 +24,15 @@ pub fn open(path: [*:0]const u8, executable: [*:0]const u8) !@This() {
     if (!descriptor.clap_version.isCompatible()) return error.IncompatibleClap;
     if (descriptor.id[0] == 0 or descriptor.name[0] == 0) return error.InvalidDescriptor;
 
-    return .{ .lib = lib, .entry = entry, .descriptor = descriptor };
+    const instance = factory.createPlugin(factory, host, descriptor.id) orelse return error.PluginCreateFailed;
+    errdefer instance.destroy(instance);
+    if (!instance.init(instance)) return error.PluginInitFailed;
+
+    return .{ .lib = lib, .entry = entry, .descriptor = descriptor, .instance = instance };
 }
 
 pub fn close(self: *@This()) void {
+    self.instance.destroy(self.instance);
     self.entry.deinit();
     self.lib.close();
 }
@@ -34,5 +40,6 @@ pub fn close(self: *@This()) void {
 test "reject a loadable library without clap_entry" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const path = "/usr/lib/libSystem.B.dylib";
-    try std.testing.expectError(error.NoClapEntry, open(path, path));
+    var host: @import("Host.zig") = .{};
+    try std.testing.expectError(error.NoClapEntry, open(path, path, &host.interface()));
 }

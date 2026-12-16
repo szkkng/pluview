@@ -1,5 +1,6 @@
 const std = @import("std");
 const testing = std.testing;
+const Host = @import("Host.zig");
 const Plugin = @import("Plugin.zig");
 const mac = @import("platform/macos.zig");
 const objc = @import("platform/objc.zig");
@@ -30,8 +31,12 @@ pub fn main(init: std.process.Init) !u8 {
 fn preview(init: std.process.Init, plugin_path: []const u8) !void {
     const path = try std.Io.Dir.cwd().realPathFileAlloc(init.io, plugin_path, init.arena.allocator());
     const executable = try mac.executablePath(init.io, path);
-    var plugin = try Plugin.open(path, executable);
+    var host: Host = .{};
+    const clap_host = host.interface();
+    var plugin = try Plugin.open(path, executable, &clap_host);
     defer plugin.close();
+
+    host.dispatchCallback(plugin.instance);
 
     std.debug.print("Plugin: {s}\nExecutable: {s}\n", .{ path, executable });
     std.debug.print("Name: {s}\nID: {s}\n", .{ plugin.descriptor.name, plugin.descriptor.id });
@@ -59,6 +64,7 @@ test "reject missing, extra or invalid paths" {
 }
 
 test {
+    _ = Host;
     _ = Plugin;
     _ = mac;
     _ = objc;
