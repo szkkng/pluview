@@ -1,10 +1,12 @@
 const std = @import("std");
 const testing = std.testing;
+const gui = @import("clap").ext.gui;
+const Plugin = @import("../Plugin.zig");
 const objc = @import("objc.zig");
 const nil: ?objc.Id = null;
 
-/// CLAP needs the bundle path. The loader needs the executable inside it.
-/// The result borrows the input path for files or an autoreleased string for bundles.
+/// For files, returns `path` itself.
+/// For bundles, the result is valid until the current autorelease pool drains.
 pub fn executablePath(io: std.Io, path: [:0]const u8) ![*:0]const u8 {
     const stat = try std.Io.Dir.cwd().statFile(io, path, .{});
     if (stat.kind == .file) return path;
@@ -16,14 +18,25 @@ pub fn executablePath(io: std.Io, path: [:0]const u8) ![*:0]const u8 {
     return objc.msg([*:0]const u8, executable, "fileSystemRepresentation", .{});
 }
 
-/// Run on the main thread. Closing the window returns control to the caller.
-pub fn run(title: [*:0]const u8) !void {
+/// Call on the main thread. Returns when the preview window closes.
+pub fn run(plugin: *const Plugin) !void {
     const app = application();
     const regular: isize = 0;
     if (objc.msg(objc.Bool, app, "setActivationPolicy:", .{regular}) == objc.no) return error.AppKitInitFailed;
 
-    const window = try createWindow(title);
+    const editor = try plugin.createEditor(gui.window_api.cocoa);
+    const window = createWindow(plugin.descriptor.name, editor.width, editor.height) catch |err| {
+        editor.destroy();
+        return err;
+    };
+    // The window's content view must outlive the editor.
     defer objc.release(window);
+    defer editor.destroy();
+
+    objc.msg(void, window, "center", .{});
+    const view = objc.msg(?objc.Id, window, "contentView", .{}) orelse return error.NoContentView;
+    try editor.show(&.{ .api = gui.window_api.cocoa, .specific = .{ .cocoa = view } });
+    defer editor.hide();
 
     const cls = try objc.subclass("NSWindowController", "PluviewDelegate", &.{
         .{ .selector = "applicationDidFinishLaunching:", .implementation = &applicationDidFinishLaunching, .types = "v@:@" },
@@ -39,7 +52,6 @@ pub fn run(title: [*:0]const u8) !void {
     defer objc.msg(void, window, "setDelegate:", .{nil});
 
     objc.msg(void, app, "run", .{});
-    std.debug.print("AppKit event loop stopped.\n", .{});
 }
 
 fn application() objc.Id {
@@ -51,9 +63,9 @@ const Rect = extern struct {
     size: extern struct { width: f64, height: f64 },
 };
 
-fn createWindow(title: [*:0]const u8) !objc.Id {
+fn createWindow(title: [*:0]const u8, width: u32, height: u32) !objc.Id {
     const name = objc.fromUtf8(title) orelse return error.InvalidString;
-    const bounds = Rect{ .size = .{ .width = 480, .height = 300 } };
+    const bounds = Rect{ .size = .{ .width = @floatFromInt(width), .height = @floatFromInt(height) } };
     const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
     const buffered: usize = 2;
     const allocated = objc.msg(objc.Id, objc.class("NSWindow"), "alloc", .{});
@@ -66,7 +78,6 @@ fn createWindow(title: [*:0]const u8) !objc.Id {
 
 fn applicationDidFinishLaunching(self: objc.Id, _: objc.Sel, _: objc.Id) callconv(.c) void {
     const window = objc.msg(objc.Id, self, "window", .{});
-    objc.msg(void, window, "center", .{});
     objc.msg(void, window, "makeKeyAndOrderFront:", .{nil});
     objc.msg(void, application(), "activateIgnoringOtherApps:", .{objc.yes});
 }

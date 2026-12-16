@@ -3,7 +3,7 @@ const clap = @import("clap");
 
 callback_requested: std.atomic.Value(bool) = .init(false),
 
-/// Keep both the host and this interface alive until the plugin is destroyed.
+/// Keep the host at a stable address while the interface is in use.
 pub fn interface(self: *@This()) clap.Host {
     return .{
         .host_data = self,

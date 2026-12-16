@@ -29,7 +29,7 @@ pub const Method = struct {
     types: [*:0]const u8,
 };
 
-/// Register once, before creating instances. The class lives for the rest of the process.
+/// The class remains registered until process exit, so `name` cannot be reused.
 pub fn subclass(
     comptime base: [:0]const u8,
     name: [*:0]const u8,
@@ -45,6 +45,8 @@ pub fn subclass(
     return cls;
 }
 
+/// Asserts at comptime that `name` contains one colon per argument in `args`.
+/// Assumes `Result` and the argument types match the method's ABI.
 pub fn msg(
     comptime Result: type,
     receiver: Id,

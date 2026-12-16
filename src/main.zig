@@ -41,7 +41,7 @@ fn preview(init: std.process.Init, plugin_path: []const u8) !void {
     std.debug.print("Plugin: {s}\nExecutable: {s}\n", .{ path, executable });
     std.debug.print("Name: {s}\nID: {s}\n", .{ plugin.descriptor.name, plugin.descriptor.id });
 
-    try mac.run(plugin.descriptor.name);
+    try mac.run(&plugin);
 }
 
 fn pluginPath(args: []const [:0]const u8) ?[:0]const u8 {

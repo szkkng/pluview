@@ -1,5 +1,6 @@
 const std = @import("std");
 const clap = @import("clap");
+const gui = clap.ext.gui;
 
 lib: std.DynLib,
 entry: *const clap.PluginEntry,
@@ -7,6 +8,8 @@ entry: *const clap.PluginEntry,
 descriptor: *const clap.Plugin.Descriptor,
 instance: *const clap.Plugin,
 
+/// For bundles, pass the bundle directory as `path` and its binary as `executable`.
+/// `host` must remain valid until `close` returns.
 pub fn open(path: [*:0]const u8, executable: [*:0]const u8, host: *const clap.Host) !@This() {
     var lib = std.DynLib.openZ(executable) catch return error.LibraryLoadFailed;
     errdefer lib.close();
@@ -37,9 +40,72 @@ pub fn close(self: *@This()) void {
     self.lib.close();
 }
 
+pub const Editor = struct {
+    plugin: *const clap.Plugin,
+    api: *const gui.Plugin,
+    width: u32,
+    height: u32,
+
+    pub fn show(self: Editor, parent: *const gui.Window) !void {
+        if (!self.api.setParent(self.plugin, parent)) return error.EditorAttachFailed;
+        if (!self.api.show(self.plugin)) return error.EditorShowFailed;
+    }
+
+    pub fn hide(self: Editor) void {
+        _ = self.api.hide(self.plugin);
+    }
+
+    pub fn destroy(self: Editor) void {
+        self.api.destroy(self.plugin);
+    }
+};
+
+pub fn createEditor(self: *const @This(), window_api: [*:0]const u8) !Editor {
+    const plugin = self.instance;
+    const raw = plugin.getExtension(plugin, gui.id) orelse return error.NoEmbeddedEditor;
+    const api: *const gui.Plugin = @ptrCast(@alignCast(raw));
+    if (!api.isApiSupported(plugin, window_api, false)) return error.NoEmbeddedEditor;
+    if (!api.create(plugin, window_api, false)) return error.EditorCreateFailed;
+    errdefer api.destroy(plugin);
+
+    var width: u32 = 0;
+    var height: u32 = 0;
+    if (!api.getSize(plugin, &width, &height) or !validSize(width, height)) return error.EditorSizeFailed;
+    return .{ .plugin = plugin, .api = api, .width = width, .height = height };
+}
+
+const max_editor_dimension = 8192;
+
+fn validSize(width: u32, height: u32) bool {
+    return width > 0 and height > 0 and
+        width <= max_editor_dimension and height <= max_editor_dimension;
+}
+
 test "reject a loadable library without clap_entry" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const path = "/usr/lib/libSystem.B.dylib";
     var host: @import("Host.zig") = .{};
     try std.testing.expectError(error.NoClapEntry, open(path, path, &host.interface()));
+}
+
+test "reject a plugin without a GUI" {
+    const Stub = struct {
+        fn getExtension(_: *const clap.Plugin, _: [*:0]const u8) callconv(.c) ?*const anyopaque {
+            return null;
+        }
+    };
+    var instance: clap.Plugin = undefined;
+    instance.getExtension = Stub.getExtension;
+    var plugin: @This() = undefined;
+    plugin.instance = &instance;
+    try std.testing.expectError(error.NoEmbeddedEditor, plugin.createEditor(gui.window_api.cocoa));
+}
+
+test "check both editor dimensions at the size limits" {
+    try std.testing.expect(validSize(1, max_editor_dimension));
+    try std.testing.expect(validSize(max_editor_dimension, 1));
+    try std.testing.expect(!validSize(0, 300));
+    try std.testing.expect(!validSize(480, 0));
+    try std.testing.expect(!validSize(max_editor_dimension + 1, 300));
+    try std.testing.expect(!validSize(480, max_editor_dimension + 1));
 }
