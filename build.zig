@@ -1,4 +1,5 @@
 const std = @import("std");
+const zlinter = @import("zlinter");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -27,4 +28,38 @@ pub fn build(b: *std.Build) void {
 
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = app }));
     b.step("test", "Run pluview tests").dependOn(&tests.step);
+
+    var linter = zlinter.builder(b, .{});
+    linter.addRule(.{ .builtin = .field_naming }, .{
+        .error_field_min_len = .off,
+        .error_field_max_len = .off,
+        .enum_field_min_len = .off,
+        .enum_field_max_len = .off,
+        .struct_field_min_len = .off,
+        .struct_field_max_len = .off,
+        .union_field_min_len = .off,
+        .union_field_max_len = .off,
+    });
+    linter.addRule(.{ .builtin = .file_naming }, .{});
+    linter.addRule(.{ .builtin = .function_naming }, .{ .exclude_export = true });
+    linter.addRule(.{ .builtin = .no_comment_out_code }, .{});
+    linter.addRule(.{ .builtin = .no_deprecated }, .{});
+    linter.addRule(.{ .builtin = .no_empty_block }, .{});
+    linter.addRule(.{ .builtin = .no_global_vars }, .{});
+    linter.addRule(.{ .builtin = .no_hidden_allocations }, .{});
+    linter.addRule(.{ .builtin = .no_literal_only_bool_expression }, .{});
+    linter.addRule(.{ .builtin = .no_orelse_unreachable }, .{});
+    linter.addRule(.{ .builtin = .no_swallow_error }, .{
+        .detect_catch_unreachable = .off,
+        .detect_else_unreachable = .off,
+    });
+    linter.addRule(.{ .builtin = .no_todo }, .{});
+    linter.addRule(.{ .builtin = .no_unsafe_undefined }, .{});
+    linter.addRule(.{ .builtin = .no_unused }, .{});
+    linter.addRule(.{ .builtin = .require_braces }, .{});
+    linter.addRule(.{ .builtin = .require_exhaustive_enum_switch }, .{});
+    linter.addRule(.{ .builtin = .require_fmt }, .{});
+    linter.addRule(.{ .builtin = .require_labeled_continue }, .{});
+    linter.addRule(.{ .builtin = .switch_case_ordering }, .{});
+    b.step("lint", "Lint Zig sources").dependOn(linter.build());
 }

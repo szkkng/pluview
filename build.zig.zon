@@ -8,6 +8,10 @@
             .url = "git+https://github.com/szkkng/clap-zig?ref=zig-0.17.x#98f206433e53643a3a6bc471cb005e205d70d312",
             .hash = "clap_zig-0.1.1-R8InxB6qAAAMK5AA_fwjQAQLoQMVqbxpGjKUz_EESn19",
         },
+        .zlinter = .{
+            .url = "git+https://github.com/kurtwagner/zlinter?ref=0.17.x#13c9aa94ce82d060af66f72dc9b69cc3afc0ea3d",
+            .hash = "zlinter-0.0.1-OjQ08b1sFgBvVWCbfIWjwfgKw7zQ9FjKOWOeuZIj6X0z",
+        },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "README.md" },
 }
