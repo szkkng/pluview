@@ -10,7 +10,11 @@ instance: *const clap.Plugin,
 
 /// For bundles, pass the bundle directory as `path` and its binary as `executable`.
 /// `host` must remain valid until `close` returns.
-pub fn open(path: [*:0]const u8, executable: [*:0]const u8, host: *const clap.Host) !@This() {
+pub fn open(
+    path: [*:0]const u8,
+    executable: [*:0]const u8,
+    host: *const clap.Host,
+) !@This() {
     var lib = std.DynLib.openZ(executable) catch return error.LibraryLoadFailed;
     errdefer lib.close();
 

@@ -24,8 +24,13 @@ pub const MainThreadWaker = struct {
     source: dispatch.source_t,
 
     pub fn init() !MainThreadWaker {
-        const source = dispatch.source_create(dispatch.SOURCE_TYPE_DATA_OR, 0, .none, dispatch.get_main_queue()) orelse
-            return error.DispatchSourceCreationFailed;
+        const source = dispatch.source_create(
+            dispatch.SOURCE_TYPE_DATA_OR,
+            0,
+            .none,
+            dispatch.get_main_queue(),
+        ) orelse return error.DispatchSourceCreationFailed;
+
         return .{ .source = source };
     }
 
@@ -75,8 +80,16 @@ pub fn run(plugin: *const Plugin, host: *Host) !void {
     defer editor.hide();
 
     const cls = try objc.subclass("NSWindowController", "PluviewDelegate", &.{
-        .{ .selector = "applicationDidFinishLaunching:", .implementation = &applicationDidFinishLaunching, .types = "v@:@" },
-        .{ .selector = "windowWillClose:", .implementation = &windowWillClose, .types = "v@:@" },
+        .{
+            .selector = "applicationDidFinishLaunching:",
+            .implementation = &applicationDidFinishLaunching,
+            .types = "v@:@",
+        },
+        .{
+            .selector = "windowWillClose:",
+            .implementation = &windowWillClose,
+            .types = "v@:@",
+        },
     });
     const allocated = objc.msg(objc.Id, cls, "alloc", .{});
     const delegate = objc.msg(?objc.Id, allocated, "initWithWindow:", .{window}) orelse return error.AppKitInitFailed;
@@ -112,9 +125,12 @@ fn createWindow(title: [*:0]const u8, width: u32, height: u32) !objc.Id {
     const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
     const buffered: usize = 2;
     const allocated = objc.msg(objc.Id, objc.class("NSWindow"), "alloc", .{});
-    const window = objc.msg(?objc.Id, allocated, "initWithContentRect:styleMask:backing:defer:", .{
-        bounds, style, buffered, objc.no,
-    }) orelse return error.WindowCreationFailed;
+    const window = objc.msg(
+        ?objc.Id,
+        allocated,
+        "initWithContentRect:styleMask:backing:defer:",
+        .{ bounds, style, buffered, objc.no },
+    ) orelse return error.WindowCreationFailed;
     objc.msg(void, window, "setTitle:", .{name});
     return window;
 }
