@@ -29,7 +29,7 @@ pub const MainThreadWaker = struct {
             0,
             .none,
             dispatch.get_main_queue(),
-        ) orelse return error.DispatchSourceCreationFailed;
+        ) orelse return error.DispatchSourceCreateFailed;
 
         return .{ .source = source };
     }
@@ -143,7 +143,7 @@ fn contentSize(editor: *const Plugin.Editor) Size {
 
 fn createWindow(title: [*:0]const u8, size: Size) !objc.Id {
     const name = objc.fromUtf8(title) orelse return error.InvalidString;
-    const bounds = Rect{ .size = size };
+    const content_rect = Rect{ .size = size };
     const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
     const buffered: usize = 2;
     const allocated = objc.msg(objc.Id, objc.class("NSWindow"), "alloc", .{});
@@ -151,8 +151,8 @@ fn createWindow(title: [*:0]const u8, size: Size) !objc.Id {
         ?objc.Id,
         allocated,
         "initWithContentRect:styleMask:backing:defer:",
-        .{ bounds, style, buffered, objc.no },
-    ) orelse return error.WindowCreationFailed;
+        .{ content_rect, style, buffered, objc.no },
+    ) orelse return error.WindowCreateFailed;
     objc.msg(void, window, "setTitle:", .{name});
     return window;
 }
@@ -245,7 +245,7 @@ const SignalHandler = struct {
             @backingInt(signal),
             .none,
             dispatch.get_main_queue(),
-        ) orelse return error.DispatchSourceCreationFailed;
+        ) orelse return error.DispatchSourceCreateFailed;
 
         var previous: std.posix.Sigaction = undefined;
         std.posix.sigaction(signal, &.{

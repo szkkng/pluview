@@ -58,7 +58,7 @@ pub const Editor = struct {
     }
 
     pub fn setParent(self: Editor, parent: *const gui.Window) !void {
-        if (!self.api.setParent(self.plugin, parent)) return error.EditorAttachFailed;
+        if (!self.api.setParent(self.plugin, parent)) return error.EditorSetParentFailed;
     }
 
     pub fn show(self: Editor) !void {
@@ -84,7 +84,8 @@ pub fn createEditor(self: *const @This(), window_api: [*:0]const u8) !Editor {
 
     var width: u32 = 0;
     var height: u32 = 0;
-    if (!api.getSize(plugin, &width, &height) or !Editor.isValidSize(width, height)) return error.EditorSizeFailed;
+    if (!api.getSize(plugin, &width, &height)) return error.EditorGetSizeFailed;
+    if (!Editor.isValidSize(width, height)) return error.InvalidEditorSize;
     return .{ .plugin = plugin, .api = api, .width = width, .height = height };
 }
 
