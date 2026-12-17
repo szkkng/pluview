@@ -84,18 +84,18 @@ fn validSize(width: u32, height: u32) bool {
 test "reject a loadable library without clap_entry" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const path = "/usr/lib/libSystem.B.dylib";
-    var host: @import("Host.zig") = .{};
+    var host: @import("Host.zig") = .{ .waker = try .init() };
+    defer host.waker.deinit();
     try std.testing.expectError(error.NoClapEntry, open(path, path, &host.interface()));
 }
 
 test "reject a plugin without a GUI" {
-    const Stub = struct {
-        fn getExtension(_: *const clap.Plugin, _: [*:0]const u8) callconv(.c) ?*const anyopaque {
+    var instance: clap.Plugin = undefined;
+    instance.getExtension = struct {
+        fn f(_: *const clap.Plugin, _: [*:0]const u8) callconv(.c) ?*const anyopaque {
             return null;
         }
-    };
-    var instance: clap.Plugin = undefined;
-    instance.getExtension = Stub.getExtension;
+    }.f;
     var plugin: @This() = undefined;
     plugin.instance = &instance;
     try std.testing.expectError(error.NoEmbeddedEditor, plugin.createEditor(gui.window_api.cocoa));

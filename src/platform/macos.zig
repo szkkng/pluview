@@ -1,6 +1,8 @@
 const std = @import("std");
 const testing = std.testing;
+const dispatch = std.c.dispatch;
 const gui = @import("clap").ext.gui;
+const Host = @import("../Host.zig");
 const Plugin = @import("../Plugin.zig");
 const objc = @import("objc.zig");
 const nil: ?objc.Id = null;
@@ -18,8 +20,42 @@ pub fn executablePath(io: std.Io, path: [:0]const u8) ![*:0]const u8 {
     return objc.msg([*:0]const u8, executable, "fileSystemRepresentation", .{});
 }
 
+pub const MainThreadWaker = struct {
+    source: dispatch.source_t,
+
+    pub fn init() !MainThreadWaker {
+        const source = dispatch.source_create(dispatch.SOURCE_TYPE_DATA_OR, 0, .none, dispatch.get_main_queue()) orelse
+            return error.DispatchSourceCreationFailed;
+        return .{ .source = source };
+    }
+
+    pub fn deinit(self: MainThreadWaker) void {
+        // Startup can fail before `run` activates the source.
+        // Releasing the last reference to an inactive source is undefined behavior.
+        self.source.as_object().activate();
+        self.source.cancel();
+        self.source.as_object().release();
+    }
+
+    pub fn wake(self: MainThreadWaker) void {
+        self.source.merge_data(1);
+    }
+};
+
+const UpdateContext = struct {
+    host: *Host,
+    plugin: *const Plugin,
+
+    fn perform(context: ?*anyopaque) callconv(.c) void {
+        const self: *const UpdateContext = @ptrCast(@alignCast(context.?));
+        const pool = objc.pushPool();
+        defer objc.popPool(pool);
+        self.host.update(self.plugin.instance);
+    }
+};
+
 /// Call on the main thread. Returns when the preview window closes.
-pub fn run(plugin: *const Plugin) !void {
+pub fn run(plugin: *const Plugin, host: *Host) !void {
     const app = application();
     const regular: isize = 0;
     if (objc.msg(objc.Bool, app, "setActivationPolicy:", .{regular}) == objc.no) return error.AppKitInitFailed;
@@ -50,6 +86,13 @@ pub fn run(plugin: *const Plugin) !void {
     defer objc.msg(void, app, "setDelegate:", .{nil});
     objc.msg(void, window, "setDelegate:", .{delegate});
     defer objc.msg(void, window, "setDelegate:", .{nil});
+
+    var context: UpdateContext = .{ .host = host, .plugin = plugin };
+    const source = host.waker.source;
+    source.as_object().set_context(&context);
+    source.set_event_handler(UpdateContext.perform);
+    source.as_object().activate();
+    defer source.cancel();
 
     objc.msg(void, app, "run", .{});
 }
