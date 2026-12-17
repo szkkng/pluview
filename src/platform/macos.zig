@@ -49,13 +49,27 @@ pub const MainThreadWaker = struct {
 
 const UpdateContext = struct {
     host: *Host,
-    plugin: *const Plugin,
+    editor: *Plugin.Editor,
+    window: objc.Id,
 
-    fn perform(context: ?*anyopaque) callconv(.c) void {
+    fn onWake(context: ?*anyopaque) callconv(.c) void {
         const self: *const UpdateContext = @ptrCast(@alignCast(context.?));
         const pool = objc.pushPool();
         defer objc.popPool(pool);
-        self.host.update(self.plugin.instance);
+        self.host.update(self.editor.plugin);
+        if (self.host.isEditorClosed()) return stop();
+
+        const size = self.host.takePendingSize() orelse return;
+        resize(context.?, size.width, size.height);
+    }
+
+    fn resize(context: *anyopaque, width: u32, height: u32) void {
+        const self: *const UpdateContext = @ptrCast(@alignCast(context));
+        if (width == self.editor.width and height == self.editor.height) return;
+
+        self.editor.width = width;
+        self.editor.height = height;
+        objc.msg(void, self.window, "setContentSize:", .{contentSize(self.editor)});
     }
 };
 
@@ -65,34 +79,34 @@ pub fn run(plugin: *const Plugin, host: *Host) !void {
     const regular: isize = 0;
     if (objc.msg(objc.Bool, app, "setActivationPolicy:", .{regular}) == objc.no) return error.AppKitInitFailed;
 
-    const editor = try plugin.createEditor(gui.window_api.cocoa);
-    const window = createWindow(plugin.descriptor.name, editor.width, editor.height) catch |err| {
+    const sigint = try SignalHandler.init(.INT);
+    defer sigint.deinit();
+    const sigterm = try SignalHandler.init(.TERM);
+    defer sigterm.deinit();
+
+    var editor = try plugin.createEditor(gui.window_api.cocoa);
+    const window = createWindow(plugin.descriptor.name, contentSize(&editor)) catch |err| {
         editor.destroy();
         return err;
     };
     // The window's content view must outlive the editor.
     defer objc.release(window);
     defer editor.destroy();
+    if (host.isEditorClosed()) return;
+
+    var context: UpdateContext = .{ .host = host, .editor = &editor, .window = window };
+    host.resize_handler = .{ .context = &context, .apply = UpdateContext.resize };
+    defer host.resize_handler = null;
 
     objc.msg(void, window, "center", .{});
     const view = objc.msg(?objc.Id, window, "contentView", .{}) orelse return error.NoContentView;
-    try editor.show(&.{ .api = gui.window_api.cocoa, .specific = .{ .cocoa = view } });
-    defer editor.hide();
+    try editor.setParent(&.{ .api = gui.window_api.cocoa, .specific = .{ .cocoa = view } });
+    if (host.isEditorClosed()) return;
+    try editor.show();
+    if (host.isEditorClosed()) return;
+    defer if (!host.isEditorClosed()) editor.hide();
 
-    const cls = try objc.subclass("NSWindowController", "PluviewDelegate", &.{
-        .{
-            .selector = "applicationDidFinishLaunching:",
-            .implementation = &applicationDidFinishLaunching,
-            .types = "v@:@",
-        },
-        .{
-            .selector = "windowWillClose:",
-            .implementation = &windowWillClose,
-            .types = "v@:@",
-        },
-    });
-    const allocated = objc.msg(objc.Id, cls, "alloc", .{});
-    const delegate = objc.msg(?objc.Id, allocated, "initWithWindow:", .{window}) orelse return error.AppKitInitFailed;
+    const delegate = try createDelegate(window);
     defer objc.release(delegate);
 
     objc.msg(void, app, "setDelegate:", .{delegate});
@@ -100,10 +114,15 @@ pub fn run(plugin: *const Plugin, host: *Host) !void {
     objc.msg(void, window, "setDelegate:", .{delegate});
     defer objc.msg(void, window, "setDelegate:", .{nil});
 
-    var context: UpdateContext = .{ .host = host, .plugin = plugin };
+    const menu = createMainMenu();
+    defer objc.release(menu);
+
+    objc.msg(void, app, "setMainMenu:", .{menu});
+    defer objc.msg(void, app, "setMainMenu:", .{nil});
+
     const source = host.waker.source;
     source.as_object().set_context(&context);
-    source.set_event_handler(UpdateContext.perform);
+    source.set_event_handler(UpdateContext.onWake);
     source.as_object().activate();
     defer source.cancel();
 
@@ -114,14 +133,17 @@ fn application() objc.Id {
     return objc.msg(objc.Id, objc.class("NSApplication"), "sharedApplication", .{});
 }
 
-const Rect = extern struct {
-    origin: extern struct { x: f64 = 0, y: f64 = 0 } = .{},
-    size: extern struct { width: f64, height: f64 },
-};
+const Point = extern struct { x: f64 = 0, y: f64 = 0 };
+const Size = extern struct { width: f64, height: f64 };
+const Rect = extern struct { origin: Point = .{}, size: Size };
 
-fn createWindow(title: [*:0]const u8, width: u32, height: u32) !objc.Id {
+fn contentSize(editor: *const Plugin.Editor) Size {
+    return .{ .width = @floatFromInt(editor.width), .height = @floatFromInt(editor.height) };
+}
+
+fn createWindow(title: [*:0]const u8, size: Size) !objc.Id {
     const name = objc.fromUtf8(title) orelse return error.InvalidString;
-    const bounds = Rect{ .size = .{ .width = @floatFromInt(width), .height = @floatFromInt(height) } };
+    const bounds = Rect{ .size = size };
     const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
     const buffered: usize = 2;
     const allocated = objc.msg(objc.Id, objc.class("NSWindow"), "alloc", .{});
@@ -135,6 +157,53 @@ fn createWindow(title: [*:0]const u8, width: u32, height: u32) !objc.Id {
     return window;
 }
 
+fn createDelegate(window: objc.Id) !objc.Id {
+    const cls = try objc.subclass("NSWindowController", "PluviewDelegate", &.{
+        .{
+            .selector = "applicationDidFinishLaunching:",
+            .implementation = &applicationDidFinishLaunching,
+            .types = "v@:@",
+        },
+        .{
+            .selector = "applicationShouldTerminate:",
+            .implementation = &applicationShouldTerminate,
+            .types = "Q@:@",
+        },
+        .{
+            .selector = "windowWillClose:",
+            .implementation = &windowWillClose,
+            .types = "v@:@",
+        },
+    });
+    const allocated = objc.msg(objc.Id, cls, "alloc", .{});
+    return objc.msg(?objc.Id, allocated, "initWithWindow:", .{window}) orelse error.AppKitInitFailed;
+}
+
+fn createMainMenu() objc.Id {
+    const menu = objc.msg(objc.Id, objc.class("NSMenu"), "new", .{});
+
+    const app_menu = objc.msg(objc.Id, objc.class("NSMenu"), "new", .{});
+    defer objc.release(app_menu);
+    _ = addMenuItem(app_menu, "Hide pluview", objc.sel("hide:"), "h");
+    _ = addMenuItem(app_menu, "Quit pluview", objc.sel("terminate:"), "q");
+    objc.msg(void, addMenuItem(menu, "", null, ""), "setSubmenu:", .{app_menu});
+
+    const window_menu = objc.msg(objc.Id, objc.class("NSMenu"), "new", .{});
+    defer objc.release(window_menu);
+    objc.msg(void, window_menu, "setTitle:", .{objc.fromUtf8("Window").?});
+    _ = addMenuItem(window_menu, "Close", objc.sel("performClose:"), "w");
+    _ = addMenuItem(window_menu, "Minimize", objc.sel("performMiniaturize:"), "m");
+    objc.msg(void, addMenuItem(menu, "Window", null, ""), "setSubmenu:", .{window_menu});
+
+    return menu;
+}
+
+fn addMenuItem(menu: objc.Id, title: [*:0]const u8, action: ?objc.Sel, key: [*:0]const u8) objc.Id {
+    return objc.msg(objc.Id, menu, "addItemWithTitle:action:keyEquivalent:", .{
+        objc.fromUtf8(title).?, action, objc.fromUtf8(key).?,
+    });
+}
+
 fn applicationDidFinishLaunching(self: objc.Id, _: objc.Sel, _: objc.Id) callconv(.c) void {
     const window = objc.msg(objc.Id, self, "window", .{});
     objc.msg(void, window, "makeKeyAndOrderFront:", .{nil});
@@ -142,8 +211,63 @@ fn applicationDidFinishLaunching(self: objc.Id, _: objc.Sel, _: objc.Id) callcon
 }
 
 fn windowWillClose(_: objc.Id, _: objc.Sel, _: objc.Id) callconv(.c) void {
-    objc.msg(void, application(), "stop:", .{nil});
+    stop();
 }
+
+fn applicationShouldTerminate(_: objc.Id, _: objc.Sel, _: objc.Id) callconv(.c) usize {
+    stop();
+    return 0; // NSTerminateCancel lets run return through Zig's defers.
+}
+
+fn stop() void {
+    const app = application();
+    objc.msg(void, app, "stop:", .{nil});
+
+    // Outside event dispatch, AppKit needs another event to leave its run loop.
+    const application_defined: usize = 15;
+    const event = objc.msg(
+        ?objc.Id,
+        objc.class("NSEvent"),
+        "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+        .{ application_defined, Point{}, @as(usize, 0), @as(f64, 0), @as(isize, 0), nil, @as(i16, 0), @as(isize, 0), @as(isize, 0) },
+    ) orelse return;
+    objc.msg(void, app, "postEvent:atStart:", .{ event, objc.yes });
+}
+
+const SignalHandler = struct {
+    source: dispatch.source_t,
+    signal: std.posix.SIG,
+    previous: std.posix.Sigaction,
+
+    fn init(signal: std.posix.SIG) !SignalHandler {
+        const source = dispatch.source_create(
+            dispatch.SOURCE_TYPE_SIGNAL,
+            @backingInt(signal),
+            .none,
+            dispatch.get_main_queue(),
+        ) orelse return error.DispatchSourceCreationFailed;
+
+        var previous: std.posix.Sigaction = undefined;
+        std.posix.sigaction(signal, &.{
+            .handler = .{ .handler = std.posix.SIG.IGN },
+            .mask = 0,
+            .flags = 0,
+        }, &previous);
+        source.set_event_handler(struct {
+            fn f(_: ?*anyopaque) callconv(.c) void {
+                stop();
+            }
+        }.f);
+        source.as_object().activate();
+        return .{ .source = source, .signal = signal, .previous = previous };
+    }
+
+    fn deinit(self: SignalHandler) void {
+        self.source.cancel();
+        self.source.as_object().release();
+        std.posix.sigaction(self.signal, &self.previous, null);
+    }
+};
 
 test "use the executable named in Info.plist even when the bundle name differs" {
     const pool = objc.pushPool();

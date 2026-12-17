@@ -50,8 +50,18 @@ pub const Editor = struct {
     width: u32,
     height: u32,
 
-    pub fn show(self: Editor, parent: *const gui.Window) !void {
+    const max_dimension = 8192;
+
+    pub fn isValidSize(width: u32, height: u32) bool {
+        return width > 0 and height > 0 and
+            width <= max_dimension and height <= max_dimension;
+    }
+
+    pub fn setParent(self: Editor, parent: *const gui.Window) !void {
         if (!self.api.setParent(self.plugin, parent)) return error.EditorAttachFailed;
+    }
+
+    pub fn show(self: Editor) !void {
         if (!self.api.show(self.plugin)) return error.EditorShowFailed;
     }
 
@@ -74,22 +84,15 @@ pub fn createEditor(self: *const @This(), window_api: [*:0]const u8) !Editor {
 
     var width: u32 = 0;
     var height: u32 = 0;
-    if (!api.getSize(plugin, &width, &height) or !validSize(width, height)) return error.EditorSizeFailed;
+    if (!api.getSize(plugin, &width, &height) or !Editor.isValidSize(width, height)) return error.EditorSizeFailed;
     return .{ .plugin = plugin, .api = api, .width = width, .height = height };
-}
-
-const max_editor_dimension = 8192;
-
-fn validSize(width: u32, height: u32) bool {
-    return width > 0 and height > 0 and
-        width <= max_editor_dimension and height <= max_editor_dimension;
 }
 
 test "reject a loadable library without clap_entry" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const path = "/usr/lib/libSystem.B.dylib";
-    var host: @import("Host.zig") = .{ .waker = try .init() };
-    defer host.waker.deinit();
+    var host = try @import("Host.zig").init();
+    defer host.deinit();
     try std.testing.expectError(error.NoClapEntry, open(path, path, &host.interface()));
 }
 
@@ -106,10 +109,10 @@ test "reject a plugin without a GUI" {
 }
 
 test "check both editor dimensions at the size limits" {
-    try std.testing.expect(validSize(1, max_editor_dimension));
-    try std.testing.expect(validSize(max_editor_dimension, 1));
-    try std.testing.expect(!validSize(0, 300));
-    try std.testing.expect(!validSize(480, 0));
-    try std.testing.expect(!validSize(max_editor_dimension + 1, 300));
-    try std.testing.expect(!validSize(480, max_editor_dimension + 1));
+    try std.testing.expect(Editor.isValidSize(1, Editor.max_dimension));
+    try std.testing.expect(Editor.isValidSize(Editor.max_dimension, 1));
+    try std.testing.expect(!Editor.isValidSize(0, 300));
+    try std.testing.expect(!Editor.isValidSize(480, 0));
+    try std.testing.expect(!Editor.isValidSize(Editor.max_dimension + 1, 300));
+    try std.testing.expect(!Editor.isValidSize(480, Editor.max_dimension + 1));
 }

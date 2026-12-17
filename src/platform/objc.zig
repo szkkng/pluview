@@ -16,6 +16,7 @@ extern fn objc_msgSend() void;
 extern fn objc_autoreleasePoolPush() Id;
 extern fn objc_autoreleasePoolPop(pool: Id) void;
 
+pub const sel = sel_registerName;
 pub const pushPool = objc_autoreleasePoolPush;
 pub const popPool = objc_autoreleasePoolPop;
 

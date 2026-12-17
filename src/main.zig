@@ -31,8 +31,8 @@ pub fn main(init: std.process.Init) !u8 {
 fn preview(init: std.process.Init, plugin_path: []const u8) !void {
     const path = try std.Io.Dir.cwd().realPathFileAlloc(init.io, plugin_path, init.arena.allocator());
     const executable = try mac.executablePath(init.io, path);
-    var host: Host = .{ .waker = try .init() };
-    defer host.waker.deinit();
+    var host = try Host.init();
+    defer host.deinit();
     const clap_host = host.interface();
     var plugin = try Plugin.open(path, executable, &clap_host);
     defer plugin.close();
