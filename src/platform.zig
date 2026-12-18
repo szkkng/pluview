@@ -23,10 +23,12 @@ pub const MainThreadWaker = impl.MainThreadWaker;
 pub const PluginScope = impl.PluginScope;
 
 /// The parent returned by `Window.parent` stays valid until `Window.deinit`.
+/// `scale` returns null for window APIs that use logical coordinates.
 pub const Window = impl.Window;
 
 /// Initialize before creating the editor. `run` calls `onWake` on the
 /// main thread until the window closes or `EventLoop.stop` is called.
+/// On a DPI change, `onScale` returns the new client size in pixels.
 pub const EventLoop = impl.EventLoop;
 
 /// Pass the absolute plugin path. Loader failures write details to

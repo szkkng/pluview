@@ -3,6 +3,7 @@ const clap = @import("clap");
 const gui = clap.ext.gui;
 const params = clap.ext.params;
 const Plugin = @import("Plugin.zig");
+const EditorSize = @import("Size.zig");
 const MainThreadWaker = @import("platform.zig").MainThreadWaker;
 const Host = @This();
 
@@ -92,7 +93,7 @@ fn onEditorClosed(host: *const clap.Host, _: bool) callconv(.c) void {
     self.waker.wake();
 }
 
-pub fn takePendingSize(self: *Host) ?struct { width: u32, height: u32 } {
+pub fn takePendingSize(self: *Host) ?EditorSize {
     const size = self.pending_size.swap(0, .acquire);
     if (size == 0) return null;
     return .{ .width = size >> 16, .height = size & 0xffff };

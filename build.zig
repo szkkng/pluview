@@ -25,14 +25,20 @@ pub fn build(b: *std.Build) void {
         else => @panic("pluview requires macOS or Windows"),
     }
 
-    const exe = b.addExecutable(.{ .name = "pluview", .root_module = app });
+    const exe = b.addExecutable(.{
+        .name = "pluview",
+        .root_module = app,
+        .win32_manifest = b.path("src/platform/pluview.manifest"),
+    });
     b.installArtifact(exe);
 
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
     b.step("run", "Run pluview").dependOn(&run.step);
 
-    const tests = b.addRunArtifact(b.addTest(.{ .root_module = app }));
+    const unit_tests = b.addTest(.{ .root_module = app });
+    unit_tests.win32_manifest = exe.win32_manifest;
+    const tests = b.addRunArtifact(unit_tests);
     b.step("test", "Run pluview tests").dependOn(&tests.step);
 
     if (!b.isRoot()) return;

@@ -4,6 +4,7 @@ const dispatch = std.c.dispatch;
 const clap = @import("clap");
 const gui = clap.ext.gui;
 const Position = @import("../Position.zig");
+const EditorSize = @import("../Size.zig");
 const objc = @import("objc.zig");
 const nil: ?objc.Id = null;
 
@@ -105,7 +106,10 @@ pub const EventLoop = struct {
         waker: MainThreadWaker,
         context: anytype,
         comptime onWake: fn (@TypeOf(context)) void,
+        comptime onScale: fn (@TypeOf(context), f64) EditorSize,
     ) !void {
+        _ = onScale;
+
         const app = self.app;
         const window = parent.handle;
         const delegate = try createDelegate(window);
@@ -175,9 +179,9 @@ pub const Window = struct {
 
     pub const api = gui.window_api.cocoa;
 
-    pub fn init(title: [*:0]const u8, width: u32, height: u32) !Window {
+    pub fn init(title: [*:0]const u8) !Window {
         const name = objc.fromUtf8(title) orelse return error.InvalidString;
-        const content_rect = Rect{ .size = Size.init(width, height) };
+        const content_rect = Rect{ .size = Size.init(0, 0) };
         const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
         const buffered: usize = 2;
         const allocated = objc.msg(objc.Id, objc.class("NSWindow"), "alloc", .{});
@@ -200,8 +204,13 @@ pub const Window = struct {
         return .{ .api = api, .specific = .{ .cocoa = view } };
     }
 
-    pub fn setContentSize(self: Window, width: u32, height: u32) void {
-        objc.msg(void, self.handle, "setContentSize:", .{Size.init(width, height)});
+    pub fn scale(_: Window) ?f64 {
+        // Cocoa uses logical points. CLAP forbids set_scale for this API.
+        return null;
+    }
+
+    pub fn setContentSize(self: Window, size: EditorSize) !void {
+        objc.msg(void, self.handle, "setContentSize:", .{Size.init(size.width, size.height)});
     }
 
     pub fn place(self: Window, previous: ?Position) void {

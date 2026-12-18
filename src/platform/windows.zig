@@ -5,6 +5,7 @@ const ntdll = windows.ntdll;
 const clap = @import("clap");
 const gui = clap.ext.gui;
 const Position = @import("../Position.zig");
+const Size = @import("../Size.zig");
 
 extern "kernel32" fn GetThreadErrorMode() callconv(.winapi) u32;
 extern "kernel32" fn SetThreadErrorMode(u32, ?*u32) callconv(.winapi) windows.BOOL;
@@ -43,7 +44,11 @@ extern "user32" fn CreateWindowExW(u32, windows.LPCWSTR, windows.LPCWSTR, u32, i
 extern "user32" fn DestroyWindow(windows.HWND) callconv(.winapi) windows.BOOL;
 extern "user32" fn DefWindowProcW(windows.HWND, u32, usize, isize) callconv(.winapi) isize;
 extern "user32" fn ShowWindow(windows.HWND, i32) callconv(.winapi) windows.BOOL;
-extern "user32" fn AdjustWindowRect(*RECT, u32, windows.BOOL) callconv(.winapi) windows.BOOL;
+extern "user32" fn GetDpiForWindow(windows.HWND) callconv(.winapi) u32;
+extern "user32" fn AdjustWindowRectExForDpi(*RECT, u32, windows.BOOL, u32, u32) callconv(.winapi) windows.BOOL;
+extern "user32" fn SetPropW(windows.HWND, windows.LPCWSTR, *const anyopaque) callconv(.winapi) windows.BOOL;
+extern "user32" fn GetPropW(windows.HWND, windows.LPCWSTR) callconv(.winapi) ?*anyopaque;
+extern "user32" fn RemovePropW(windows.HWND, windows.LPCWSTR) callconv(.winapi) ?*anyopaque;
 extern "user32" fn GetWindowRect(windows.HWND, *RECT) callconv(.winapi) windows.BOOL;
 extern "user32" fn SetWindowPos(windows.HWND, ?windows.HWND, i32, i32, i32, i32, u32) callconv(.winapi) windows.BOOL;
 extern "user32" fn MsgWaitForMultipleObjectsEx(u32, [*]const windows.HANDLE, u32, u32, u32) callconv(.winapi) u32;
@@ -144,6 +149,19 @@ pub const MainThreadWaker = struct {
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("pluview");
 const WM_CLOSE = 0x0010;
 const WM_QUIT = 0x0012;
+const WM_DPICHANGED = 0x02e0;
+
+const ScaleHandler = struct {
+    context: *anyopaque,
+    apply: *const fn (*anyopaque, f64) Size,
+
+    const key = std.unicode.utf8ToUtf16LeStringLiteral("pluview.scale");
+};
+
+fn scaleFactor(dpi: u32) f64 {
+    const USER_DEFAULT_SCREEN_DPI = 96;
+    return @as(f64, @floatFromInt(dpi)) / USER_DEFAULT_SCREEN_DPI;
+}
 
 fn instance() windows.HINSTANCE {
     return @ptrCast(windows.peb().ImageBaseAddress);
@@ -159,6 +177,20 @@ fn windowProc(
         // DefWindowProc would destroy the parent before the editor.
         EventLoop.stop();
         return 0;
+    }
+    if (message == WM_DPICHANGED) {
+        if (GetPropW(handle, ScaleHandler.key)) |raw| {
+            const handler: *const ScaleHandler = @ptrCast(@alignCast(raw));
+            const dpi: u16 = @truncate(wparam);
+            const suggested: *const RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
+            // Use only the suggested position. The editor determines the client size.
+            const size = handler.apply(handler.context, scaleFactor(dpi));
+            const window: Window = .{ .handle = handle };
+            window.setFrame(size, dpi, suggested) catch |err| {
+                std.log.err("Cannot resize editor: {s}", .{@errorName(err)});
+            };
+            return 0;
+        }
     }
     return DefWindowProcW(handle, message, wparam, lparam);
 }
@@ -185,7 +217,19 @@ pub const EventLoop = struct {
         waker: MainThreadWaker,
         context: anytype,
         comptime onWake: fn (@TypeOf(context)) void,
+        comptime onScale: fn (@TypeOf(context), f64) Size,
     ) !void {
+        const handler: ScaleHandler = .{
+            .context = context,
+            .apply = struct {
+                fn f(raw: *anyopaque, scale: f64) Size {
+                    return onScale(@ptrCast(@alignCast(raw)), scale);
+                }
+            }.f,
+        };
+        if (!SetPropW(parent.handle, ScaleHandler.key, &handler).toBool()) return error.WindowSetupFailed;
+        defer _ = RemovePropW(parent.handle, ScaleHandler.key);
+
         // Only expose the parent once the child editor is ready.
         const SW_SHOW = 5;
         const SW_HIDE = 0;
@@ -242,11 +286,10 @@ pub const Window = struct {
     const WS_CLIPCHILDREN = 0x02000000;
     const style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 
-    pub fn init(title: [*:0]const u8, width: u32, height: u32) !Window {
+    pub fn init(title: [*:0]const u8) !Window {
         var name: [windows.PATH_MAX_WIDE:0]u16 = undefined;
         const len = try windows.wtf8ToWtf16Le(&name, std.mem.span(title));
         name[len] = 0;
-        const frame = try frameRect(width, height);
         const CW_USEDEFAULT = std.math.minInt(i32);
         const handle = CreateWindowExW(
             0,
@@ -255,8 +298,8 @@ pub const Window = struct {
             style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            frame.right - frame.left,
-            frame.bottom - frame.top,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
             null,
             null,
             instance(),
@@ -273,31 +316,37 @@ pub const Window = struct {
         return .{ .api = api, .specific = .{ .win32 = self.handle } };
     }
 
-    fn frameRect(width: u32, height: u32) !RECT {
-        var rect: RECT = .{ .left = 0, .top = 0, .right = @intCast(width), .bottom = @intCast(height) };
-        if (!AdjustWindowRect(&rect, style, .FALSE).toBool()) return error.WindowSizeFailed;
-        return rect;
+    pub fn scale(self: Window) ?f64 {
+        return scaleFactor(GetDpiForWindow(self.handle));
     }
 
-    pub fn setContentSize(self: Window, width: u32, height: u32) void {
-        const frame = frameRect(width, height) catch |err| {
-            std.log.err("Cannot resize editor: {s}", .{@errorName(err)});
-            return;
+    pub fn setContentSize(self: Window, size: Size) !void {
+        try self.setFrame(size, GetDpiForWindow(self.handle), null);
+    }
+
+    fn setFrame(self: Window, size: Size, dpi: u32, suggested: ?*const RECT) !void {
+        var frame: RECT = .{
+            .left = 0,
+            .top = 0,
+            .right = @intCast(size.width),
+            .bottom = @intCast(size.height),
         };
+        if (!AdjustWindowRectExForDpi(&frame, style, .FALSE, 0, dpi).toBool()) return error.WindowSizeFailed;
         const SWP_NOMOVE = 0x0002;
         const SWP_NOZORDER = 0x0004;
         const SWP_NOACTIVATE = 0x0010;
-        const flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        var flags: u32 = SWP_NOZORDER | SWP_NOACTIVATE;
+        if (suggested == null) flags |= SWP_NOMOVE;
         const ok = SetWindowPos(
             self.handle,
             null,
-            0,
-            0,
+            if (suggested) |rect| rect.left else 0,
+            if (suggested) |rect| rect.top else 0,
             frame.right - frame.left,
             frame.bottom - frame.top,
             flags,
         );
-        if (!ok.toBool()) std.log.err("Cannot resize editor window", .{});
+        if (!ok.toBool()) return error.WindowSizeFailed;
     }
 
     pub fn place(_: Window, previous: ?Position) void {
@@ -330,17 +379,54 @@ test "coalesce wakes until the event is consumed" {
     try testing.expect(!(try waker.takePending()));
 }
 
+test "WM_DPICHANGED uses the suggested position and the editor's physical size" {
+    const loop = try EventLoop.init();
+    defer loop.deinit();
+    const window = try Window.init("pluview");
+    defer window.deinit();
+
+    var scale: f64 = 0;
+    const handler: ScaleHandler = .{
+        .context = &scale,
+        .apply = struct {
+            fn f(context: *anyopaque, factor: f64) Size {
+                const result: *f64 = @ptrCast(@alignCast(context));
+                result.* = factor;
+                return .{ .width = 431, .height = 257 };
+            }
+        }.f,
+    };
+    try testing.expect(SetPropW(window.handle, ScaleHandler.key, &handler).toBool());
+    defer _ = RemovePropW(window.handle, ScaleHandler.key);
+
+    const suggested: RECT = .{ .left = 42, .top = 57, .right = 842, .bottom = 657 };
+    for ([_]u32{ 144, 192, 96 }, [_]f64{ 1.5, 2, 1 }) |dpi, factor| {
+        _ = windowProc(window.handle, WM_DPICHANGED, (dpi << 16) | dpi, @bitCast(@intFromPtr(&suggested)));
+        try testing.expectEqual(factor, scale);
+        var actual: RECT = undefined;
+        try testing.expect(GetWindowRect(window.handle, &actual).toBool());
+        try testing.expectEqual(suggested.left, actual.left);
+        try testing.expectEqual(suggested.top, actual.top);
+        var frame: RECT = .{ .left = 0, .top = 0, .right = 431, .bottom = 257 };
+        try testing.expect(AdjustWindowRectExForDpi(&frame, Window.style, .FALSE, 0, dpi).toBool());
+        try testing.expectEqual(frame.right - frame.left, actual.right - actual.left);
+        try testing.expectEqual(frame.bottom - frame.top, actual.bottom - actual.top);
+    }
+}
+
 test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" {
     const Check = struct {
         window: Window,
         wakes: usize = 0,
+        resized: bool = false,
 
         extern "user32" fn PostMessageW(windows.HWND, u32, usize, isize) callconv(.winapi) windows.BOOL;
         extern "user32" fn GetClientRect(windows.HWND, *RECT) callconv(.winapi) windows.BOOL;
 
         fn onWake(self: *@This()) void {
             self.wakes += 1;
-            self.window.setContentSize(431, 257);
+            self.window.setContentSize(.{ .width = 431, .height = 257 }) catch return;
+            self.resized = true;
         }
 
         fn expectSize(window: Window, width: i32, height: i32) !void {
@@ -353,8 +439,9 @@ test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" 
 
     const loop = try EventLoop.init();
     defer loop.deinit();
-    const window = try Window.init("pluview", 320, 200);
+    const window = try Window.init("pluview");
     defer window.deinit();
+    try window.setContentSize(.{ .width = 320, .height = 200 });
     const parent = try window.parent();
     try testing.expectEqualStrings("win32", std.mem.span(parent.api));
     try testing.expectEqual(@as(?*anyopaque, window.handle), parent.specific.win32);
@@ -367,5 +454,6 @@ test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" 
     try testing.expect(Check.PostMessageW(window.handle, WM_CLOSE, 0, 0).toBool());
     try EventLoop.pump(waker, &check, Check.onWake);
     try testing.expectEqual(1, check.wakes);
+    try testing.expect(check.resized);
     try Check.expectSize(window, 431, 257);
 }

@@ -1,6 +1,7 @@
 const std = @import("std");
 const clap = @import("clap");
 const gui = clap.ext.gui;
+const Size = @import("Size.zig");
 const Plugin = @This();
 const Descriptor = clap.Plugin.Descriptor;
 
@@ -123,14 +124,24 @@ pub fn saveState(self: *const Plugin, writer: *std.Io.Writer, limit: usize) !voi
 pub const Editor = struct {
     plugin: *const clap.Plugin,
     api: *const gui.Plugin,
-    width: u32,
-    height: u32,
 
     const max_dimension = 8192;
 
     pub fn isValidSize(width: u32, height: u32) bool {
         return width > 0 and height > 0 and
             width <= max_dimension and height <= max_dimension;
+    }
+
+    pub fn setScale(self: Editor, scale: f64) bool {
+        return self.api.setScale(self.plugin, scale);
+    }
+
+    pub fn getSize(self: Editor) !Size {
+        var width: u32 = 0;
+        var height: u32 = 0;
+        if (!self.api.getSize(self.plugin, &width, &height)) return error.EditorGetSizeFailed;
+        if (!isValidSize(width, height)) return error.InvalidEditorSize;
+        return .{ .width = width, .height = height };
     }
 
     pub fn setParent(self: Editor, parent: *const gui.Window) !void {
@@ -156,13 +167,7 @@ pub fn createEditor(self: *const Plugin, window_api: [*:0]const u8) !Editor {
     const api: *const gui.Plugin = @ptrCast(@alignCast(raw));
     if (!api.isApiSupported(plugin, window_api, false)) return error.NoEmbeddedEditor;
     if (!api.create(plugin, window_api, false)) return error.EditorCreateFailed;
-    errdefer api.destroy(plugin);
-
-    var width: u32 = 0;
-    var height: u32 = 0;
-    if (!api.getSize(plugin, &width, &height)) return error.EditorGetSizeFailed;
-    if (!Editor.isValidSize(width, height)) return error.InvalidEditorSize;
-    return .{ .plugin = plugin, .api = api, .width = width, .height = height };
+    return .{ .plugin = plugin, .api = api };
 }
 
 test "find a plugin by its exact ID" {
