@@ -9,7 +9,7 @@ const impl = switch (@import("builtin").os.tag) {
     else => @compileError("unsupported platform"),
 };
 
-pub const supports_editor = @hasDecl(impl, "Window");
+pub const supports_state = @import("builtin").os.tag == .macos;
 
 /// Keep the app alive from plugin loading through `Factory.deinit`.
 pub const App = impl.App;

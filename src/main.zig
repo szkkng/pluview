@@ -7,14 +7,15 @@ const Session = @import("Session.zig");
 const platform = @import("platform.zig");
 const state = @import("state.zig");
 
-const usage = if (platform.supports_editor)
+const usage = if (platform.supports_state)
     "Usage: pluview [--state <path>] <plugin.clap> [plugin-id]\n"
 else
     "Usage: pluview <plugin.clap> [plugin-id]\n";
 
-const help = if (platform.supports_editor) preview_help else usage ++
+const help = if (platform.supports_state) preview_help else usage ++
     \\
-    \\Load and initialize a CLAP plugin. Editor preview is not available yet.
+    \\Preview a CLAP editor. By default, pluview opens the first plugin.
+    \\If the ID doesn't match, pluview lists the available plugins.
     \\
     \\Examples:
     \\  pluview gain.clap
@@ -52,8 +53,8 @@ pub fn main(init: std.process.Init) !u8 {
         .preview => |options| options,
     };
 
-    if (!platform.supports_editor and options.state_path != null) {
-        std.debug.print("error: --state requires editor support\n" ++ usage, .{});
+    if (!platform.supports_state and options.state_path != null) {
+        std.debug.print("error: --state is not supported on this platform\n" ++ usage, .{});
         return 2;
     }
 
@@ -94,14 +95,6 @@ fn preview(init: std.process.Init, options: Options, diagnostic: *std.Io.Writer)
     const clap_host = host.interface();
     const plugin = try factory.create(&clap_host, descriptor);
     defer plugin.destroy();
-
-    if (!platform.supports_editor) {
-        const message = try allocator.print("Loaded {s} ({s}). Editor preview is not available yet.\n", .{
-            descriptor.name, descriptor.id,
-        });
-        try std.Io.File.stdout().writeStreamingAll(init.io, message);
-        return 0;
-    }
 
     const scope = platform.PluginScope.init();
     defer scope.deinit();

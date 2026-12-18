@@ -18,7 +18,10 @@ pub fn build(b: *std.Build) void {
             app.linkFramework("Foundation", .{});
             app.linkFramework("AppKit", .{ .needed = true });
         },
-        .windows => app.linkSystemLibrary("kernel32", .{}),
+        .windows => {
+            app.linkSystemLibrary("kernel32", .{});
+            app.linkSystemLibrary("user32", .{});
+        },
         else => @panic("pluview requires macOS or Windows"),
     }
 
