@@ -3,6 +3,7 @@ const testing = std.testing;
 const Dir = std.Io.Dir;
 const Host = @import("Host.zig");
 const Plugin = @import("Plugin.zig");
+const Session = @import("Session.zig");
 const platform = @import("platform.zig");
 const state = @import("state.zig");
 
@@ -77,15 +78,15 @@ fn preview(init: std.process.Init, options: Options) !u8 {
     const plugin = try factory.create(&clap_host, descriptor);
     defer plugin.destroy();
 
-    const session = platform.Session.init(&plugin, &host);
-    defer session.deinit();
+    const scope = platform.PluginScope.init();
+    defer scope.deinit();
 
     const previous = if (state_path) |name|
         state.load(init.io, init.gpa, name, &plugin) catch |err| return stateError("restore", name, err)
     else
         null;
 
-    const position = try session.run(if (previous) |p| p.position else null) orelse return 0;
+    const position = try Session.run(&plugin, &host, if (previous) |p| p.position else null) orelse return 0;
     if (state_path) |name| {
         host.flushPending(plugin.instance);
         state.save(init.io, name, &plugin, position, previous) catch |err| return stateError("save", name, err);
@@ -229,6 +230,7 @@ test "reject invalid paths and unsupported argument forms" {
 test {
     _ = Host;
     _ = Plugin;
+    _ = Session;
     _ = platform;
     _ = state;
 }

@@ -12,9 +12,16 @@ pub const App = impl.App;
 /// starts remain pending until it runs.
 pub const MainThreadWaker = impl.MainThreadWaker;
 
-/// Keep the session alive from state restoration through the final parameter
+/// Keep this scope alive from state restoration through the final parameter
 /// flush and state save. End it before destroying the plugin.
-pub const Session = impl.Session;
+pub const PluginScope = impl.PluginScope;
+
+/// The parent returned by `Window.parent` stays valid until `Window.deinit`.
+pub const Window = impl.Window;
+
+/// Initialize before creating the editor. `run` calls `onWake` on the
+/// main thread until the window closes or `EventLoop.stop` is called.
+pub const EventLoop = impl.EventLoop;
 
 /// The library stays loaded until process exit.
 pub const loadEntry = impl.loadEntry;

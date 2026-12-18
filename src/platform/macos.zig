@@ -3,22 +3,26 @@ const testing = std.testing;
 const dispatch = std.c.dispatch;
 const clap = @import("clap");
 const gui = clap.ext.gui;
-const Host = @import("../Host.zig");
-const Plugin = @import("../Plugin.zig");
-const state = @import("../state.zig");
+const Position = @import("../Position.zig");
 const objc = @import("objc.zig");
 const nil: ?objc.Id = null;
 
 pub const libraryLoadError = std.c.dlerror;
 
-pub const App = struct {
+pub const App = AutoreleasePool;
+
+// Drain this pool before destroying the plugin. Autoreleased objects
+// may still reference it in dealloc.
+pub const PluginScope = AutoreleasePool;
+
+const AutoreleasePool = struct {
     pool: objc.Id,
 
-    pub fn init() App {
+    pub fn init() @This() {
         return .{ .pool = objc.pushPool() };
     }
 
-    pub fn deinit(self: App) void {
+    pub fn deinit(self: @This()) void {
         objc.popPool(self.pool);
     }
 };
@@ -74,86 +78,35 @@ pub const MainThreadWaker = struct {
     }
 };
 
-const UpdateContext = struct {
-    host: *Host,
-    editor: *Plugin.Editor,
-    window: objc.Id,
+pub const EventLoop = struct {
+    app: objc.Id,
+    sigint: SignalHandler,
+    sigterm: SignalHandler,
 
-    fn onWake(context: ?*anyopaque) callconv(.c) void {
-        const self: *const UpdateContext = @ptrCast(@alignCast(context.?));
-        const pool = objc.pushPool();
-        defer objc.popPool(pool);
-        self.host.update(self.editor.plugin);
-        if (self.host.isEditorClosed()) return stop();
-
-        const size = self.host.takePendingSize() orelse return;
-        resize(context.?, size.width, size.height);
-    }
-
-    fn resize(context: *anyopaque, width: u32, height: u32) void {
-        const self: *const UpdateContext = @ptrCast(@alignCast(context));
-        if (width == self.editor.width and height == self.editor.height) return;
-
-        self.editor.width = width;
-        self.editor.height = height;
-        objc.msg(void, self.window, "setContentSize:", .{contentSize(self.editor)});
-    }
-};
-
-pub const Session = struct {
-    plugin: *const Plugin,
-    host: *Host,
-    pool: objc.Id,
-
-    pub fn init(plugin: *const Plugin, host: *Host) Session {
-        return .{
-            .plugin = plugin,
-            .host = host,
-            // Drain the pool before destroying the plugin. Autoreleased
-            // objects may still reference it in dealloc.
-            .pool = objc.pushPool(),
-        };
-    }
-
-    pub fn deinit(self: Session) void {
-        objc.popPool(self.pool);
-    }
-
-    /// Returns null if the editor closes during startup.
-    pub fn run(self: Session, previous: ?state.Position) !?state.Position {
-        const plugin = self.plugin;
-        const host = self.host;
+    pub fn init() !EventLoop {
         const app = application();
         const regular: isize = 0;
         if (objc.msg(objc.Bool, app, "setActivationPolicy:", .{regular}) == objc.no) return error.AppKitInitFailed;
 
         const sigint = try SignalHandler.init(.INT);
-        defer sigint.deinit();
-        const sigterm = try SignalHandler.init(.TERM);
-        defer sigterm.deinit();
+        errdefer sigint.deinit();
+        return .{ .app = app, .sigint = sigint, .sigterm = try SignalHandler.init(.TERM) };
+    }
 
-        var editor = try plugin.createEditor(gui.window_api.cocoa);
-        const window = createWindow(plugin.descriptor.name, contentSize(&editor)) catch |err| {
-            editor.destroy();
-            return err;
-        };
-        // The window's content view must outlive the editor.
-        defer objc.release(window);
-        defer editor.destroy();
-        if (host.isEditorClosed()) return null;
+    pub fn deinit(self: EventLoop) void {
+        self.sigterm.deinit();
+        self.sigint.deinit();
+    }
 
-        var context: UpdateContext = .{ .host = host, .editor = &editor, .window = window };
-        host.resize_handler = .{ .context = &context, .apply = UpdateContext.resize };
-        defer host.resize_handler = null;
-
-        placeWindow(window, previous);
-        const view = objc.msg(?objc.Id, window, "contentView", .{}) orelse return error.NoContentView;
-        try editor.setParent(&.{ .api = gui.window_api.cocoa, .specific = .{ .cocoa = view } });
-        if (host.isEditorClosed()) return null;
-        try editor.show();
-        if (host.isEditorClosed()) return null;
-        defer if (!host.isEditorClosed()) editor.hide();
-
+    pub fn run(
+        self: *const EventLoop,
+        parent: *const Window,
+        waker: MainThreadWaker,
+        context: anytype,
+        comptime onWake: fn (@TypeOf(context)) void,
+    ) !void {
+        const app = self.app;
+        const window = parent.handle;
         const delegate = try createDelegate(window);
         defer objc.release(delegate);
 
@@ -168,18 +121,34 @@ pub const Session = struct {
         objc.msg(void, app, "setMainMenu:", .{menu});
         defer objc.msg(void, app, "setMainMenu:", .{nil});
 
-        const source = host.waker.source;
-        source.as_object().set_context(&context);
-        source.set_event_handler(UpdateContext.onWake);
+        const source = waker.source;
+        source.as_object().set_context(context);
+        source.set_event_handler(struct {
+            fn f(raw: ?*anyopaque) callconv(.c) void {
+                const pool = AutoreleasePool.init();
+                defer pool.deinit();
+                onWake(@ptrCast(@alignCast(raw.?)));
+            }
+        }.f);
         source.as_object().activate();
         defer source.cancel();
 
         objc.msg(void, app, "run", .{});
-        const frame = objc.msg(Rect, window, "frame", .{});
-        return .{
-            .x = @intFromFloat(@round(frame.origin.x)),
-            .y = @intFromFloat(@round(frame.origin.y + frame.size.height)),
-        };
+    }
+
+    pub fn stop() void {
+        const app = application();
+        objc.msg(void, app, "stop:", .{nil});
+
+        // Outside event dispatch, AppKit needs another event to leave its run loop.
+        const application_defined: usize = 15;
+        const event = objc.msg(
+            ?objc.Id,
+            objc.class("NSEvent"),
+            "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
+            .{ application_defined, Point{}, @as(usize, 0), @as(f64, 0), @as(isize, 0), nil, @as(i16, 0), @as(isize, 0), @as(isize, 0) },
+        ) orelse return;
+        objc.msg(void, app, "postEvent:atStart:", .{ event, objc.yes });
     }
 };
 
@@ -188,28 +157,81 @@ fn application() objc.Id {
 }
 
 const Point = extern struct { x: f64 = 0, y: f64 = 0 };
-const Size = extern struct { width: f64, height: f64 };
+
+const Size = extern struct {
+    width: f64,
+    height: f64,
+
+    fn init(width: u32, height: u32) Size {
+        return .{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    }
+};
+
 const Rect = extern struct { origin: Point = .{}, size: Size };
 
-fn placeWindow(window: objc.Id, previous: ?state.Position) void {
-    if (previous) |position| {
-        const size = objc.msg(Rect, window, "frame", .{}).size;
-        const screens = objc.msg(objc.Id, objc.class("NSScreen"), "screens", .{});
-        const count = objc.msg(usize, screens, "count", .{});
-        for (0..count) |index| {
-            const screen = objc.msg(objc.Id, screens, "objectAtIndex:", .{index});
-            const visible = objc.msg(Rect, screen, "visibleFrame", .{});
-            const point = fitPosition(position, size, visible) orelse continue;
-            objc.msg(void, window, "setFrameTopLeftPoint:", .{point});
-            return;
-        }
+pub const Window = struct {
+    handle: objc.Id,
+
+    pub const api = gui.window_api.cocoa;
+
+    pub fn init(title: [*:0]const u8, width: u32, height: u32) !Window {
+        const name = objc.fromUtf8(title) orelse return error.InvalidString;
+        const content_rect = Rect{ .size = Size.init(width, height) };
+        const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
+        const buffered: usize = 2;
+        const allocated = objc.msg(objc.Id, objc.class("NSWindow"), "alloc", .{});
+        const window = objc.msg(
+            ?objc.Id,
+            allocated,
+            "initWithContentRect:styleMask:backing:defer:",
+            .{ content_rect, style, buffered, objc.no },
+        ) orelse return error.WindowCreateFailed;
+        objc.msg(void, window, "setTitle:", .{name});
+        return .{ .handle = window };
     }
-    objc.msg(void, window, "center", .{});
-}
+
+    pub fn deinit(self: Window) void {
+        objc.release(self.handle);
+    }
+
+    pub fn parent(self: Window) !gui.Window {
+        const view = objc.msg(?objc.Id, self.handle, "contentView", .{}) orelse return error.NoContentView;
+        return .{ .api = api, .specific = .{ .cocoa = view } };
+    }
+
+    pub fn setContentSize(self: Window, width: u32, height: u32) void {
+        objc.msg(void, self.handle, "setContentSize:", .{Size.init(width, height)});
+    }
+
+    pub fn place(self: Window, previous: ?Position) void {
+        const window = self.handle;
+        if (previous) |saved| {
+            const size = objc.msg(Rect, window, "frame", .{}).size;
+            const screens = objc.msg(objc.Id, objc.class("NSScreen"), "screens", .{});
+            const count = objc.msg(usize, screens, "count", .{});
+            for (0..count) |index| {
+                const screen = objc.msg(objc.Id, screens, "objectAtIndex:", .{index});
+                const visible = objc.msg(Rect, screen, "visibleFrame", .{});
+                const point = fitPosition(saved, size, visible) orelse continue;
+                objc.msg(void, window, "setFrameTopLeftPoint:", .{point});
+                return;
+            }
+        }
+        objc.msg(void, window, "center", .{});
+    }
+
+    pub fn position(self: Window) Position {
+        const frame = objc.msg(Rect, self.handle, "frame", .{});
+        return .{
+            .x = @intFromFloat(@round(frame.origin.x)),
+            .y = @intFromFloat(@round(frame.origin.y + frame.size.height)),
+        };
+    }
+};
 
 // AppKit's screen coordinates increase upwards. Keep the title bar accessible
 // even when the restored editor has grown beyond the available space.
-fn fitPosition(position: state.Position, size: Size, visible: Rect) ?Point {
+fn fitPosition(position: Position, size: Size, visible: Rect) ?Point {
     const x: f64 = @floatFromInt(position.x);
     const y: f64 = @floatFromInt(position.y);
     const right = visible.origin.x + visible.size.width;
@@ -219,26 +241,6 @@ fn fitPosition(position: state.Position, size: Size, visible: Rect) ?Point {
         .x = @max(visible.origin.x, @min(x, right - size.width)),
         .y = @min(top, @max(y, visible.origin.y + size.height)),
     };
-}
-
-fn contentSize(editor: *const Plugin.Editor) Size {
-    return .{ .width = @floatFromInt(editor.width), .height = @floatFromInt(editor.height) };
-}
-
-fn createWindow(title: [*:0]const u8, size: Size) !objc.Id {
-    const name = objc.fromUtf8(title) orelse return error.InvalidString;
-    const content_rect = Rect{ .size = size };
-    const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
-    const buffered: usize = 2;
-    const allocated = objc.msg(objc.Id, objc.class("NSWindow"), "alloc", .{});
-    const window = objc.msg(
-        ?objc.Id,
-        allocated,
-        "initWithContentRect:styleMask:backing:defer:",
-        .{ content_rect, style, buffered, objc.no },
-    ) orelse return error.WindowCreateFailed;
-    objc.msg(void, window, "setTitle:", .{name});
-    return window;
 }
 
 fn createDelegate(window: objc.Id) !objc.Id {
@@ -295,27 +297,12 @@ fn applicationDidFinishLaunching(self: objc.Id, _: objc.Sel, _: objc.Id) callcon
 }
 
 fn windowWillClose(_: objc.Id, _: objc.Sel, _: objc.Id) callconv(.c) void {
-    stop();
+    EventLoop.stop();
 }
 
 fn applicationShouldTerminate(_: objc.Id, _: objc.Sel, _: objc.Id) callconv(.c) usize {
-    stop();
+    EventLoop.stop();
     return 0; // NSTerminateCancel lets run return through Zig's defers.
-}
-
-fn stop() void {
-    const app = application();
-    objc.msg(void, app, "stop:", .{nil});
-
-    // Outside event dispatch, AppKit needs another event to leave its run loop.
-    const application_defined: usize = 15;
-    const event = objc.msg(
-        ?objc.Id,
-        objc.class("NSEvent"),
-        "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
-        .{ application_defined, Point{}, @as(usize, 0), @as(f64, 0), @as(isize, 0), nil, @as(i16, 0), @as(isize, 0), @as(isize, 0) },
-    ) orelse return;
-    objc.msg(void, app, "postEvent:atStart:", .{ event, objc.yes });
 }
 
 const SignalHandler = struct {
@@ -339,7 +326,7 @@ const SignalHandler = struct {
         }, &previous);
         source.set_event_handler(struct {
             fn f(_: ?*anyopaque) callconv(.c) void {
-                stop();
+                EventLoop.stop();
             }
         }.f);
         source.as_object().activate();

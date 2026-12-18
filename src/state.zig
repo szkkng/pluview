@@ -3,6 +3,7 @@ const Io = std.Io;
 const testing = std.testing;
 const clap = @import("clap");
 const Plugin = @import("Plugin.zig");
+const Position = @import("Position.zig");
 
 // State file layout (byte offsets, little-endian integers).
 //
@@ -14,9 +15,6 @@ const version = 1;
 const header_size = 16;
 
 const max_state_size = 64 * 1024 * 1024;
-
-/// Top-left corner of the window frame in platform-specific screen coordinates.
-pub const Position = struct { x: i32, y: i32 };
 
 pub const Snapshot = struct {
     position: Position,
