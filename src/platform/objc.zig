@@ -13,6 +13,7 @@ extern fn objc_disposeClassPair(cls: Id) void;
 extern fn class_addMethod(cls: Id, selector: Sel, implementation: *const anyopaque, types: [*:0]const u8) Bool;
 extern fn sel_registerName(name: [*:0]const u8) Sel;
 extern fn objc_msgSend() void;
+extern fn objc_msgSend_stret() void;
 extern fn objc_autoreleasePoolPush() Id;
 extern fn objc_autoreleasePoolPop(pool: Id) void;
 
@@ -59,7 +60,11 @@ pub fn msg(
     const values = .{ receiver, sel_registerName(name) } ++ args;
     const types = @typeInfo(@TypeOf(values)).@"struct".field_types;
     const Signature = @Fn(types, &@splat(.{}), Result, .{ .@"callconv" = .c });
-    const send: *const Signature = @ptrCast(&objc_msgSend);
+    // On Intel Macs, large structs such as NSRect use a hidden return pointer.
+    const send: *const Signature = if (comptime @import("builtin").cpu.arch == .x86_64 and @sizeOf(Result) > 16)
+        @ptrCast(&objc_msgSend_stret)
+    else
+        @ptrCast(&objc_msgSend);
     return @call(.auto, send, values);
 }
 

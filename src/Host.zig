@@ -141,6 +141,11 @@ pub fn update(self: *@This(), plugin: *const clap.Plugin) void {
     if (flush and !self.isEditorClosed()) flushParams(plugin);
 }
 
+/// Deliver the last edit if the window closed before the next wake.
+pub fn flushPending(self: *@This(), plugin: *const clap.Plugin) void {
+    if (!self.isEditorClosed() and self.flush_requested.swap(false, .acquire)) flushParams(plugin);
+}
+
 fn flushParams(plugin: *const clap.Plugin) void {
     const raw = plugin.getExtension(plugin, params.id) orelse return;
     const api: *const params.Plugin = @ptrCast(@alignCast(raw));
@@ -246,6 +251,11 @@ test "skip a flush when the plugin has no parameter extension" {
     host.update(&plugin);
     host.update(&plugin);
     try std.testing.expectEqual(1, queries);
+
+    host_api.requestFlush(&clap_host);
+    host.flushPending(&plugin);
+    host.flushPending(&plugin);
+    try std.testing.expectEqual(2, queries);
 }
 
 test "keep the last valid resize until the main thread consumes it" {
@@ -334,6 +344,8 @@ test "skip a pending flush when the editor closes during a callback" {
     host_params.requestFlush(&clap_host);
     host.update(&plugin);
     try std.testing.expect(host.isEditorClosed());
+    host_params.requestFlush(&clap_host);
+    host.flushPending(&plugin);
     try std.testing.expectEqual(0, state.flushes);
     try std.testing.expect(!host_gui.requestResize(&clap_host, 300, 200));
 }

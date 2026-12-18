@@ -4,6 +4,7 @@ const dispatch = std.c.dispatch;
 const gui = @import("clap").ext.gui;
 const Host = @import("../Host.zig");
 const Plugin = @import("../Plugin.zig");
+const state = @import("../state.zig");
 const objc = @import("objc.zig");
 const nil: ?objc.Id = null;
 
@@ -73,8 +74,8 @@ const UpdateContext = struct {
     }
 };
 
-/// Call on the main thread. Returns when the preview window closes.
-pub fn run(plugin: *const Plugin, host: *Host) !void {
+/// Call on the main thread. Returns null if the editor closed during startup.
+pub fn run(plugin: *const Plugin, host: *Host, previous: ?state.Position) !?state.Position {
     const app = application();
     const regular: isize = 0;
     if (objc.msg(objc.Bool, app, "setActivationPolicy:", .{regular}) == objc.no) return error.AppKitInitFailed;
@@ -92,18 +93,18 @@ pub fn run(plugin: *const Plugin, host: *Host) !void {
     // The window's content view must outlive the editor.
     defer objc.release(window);
     defer editor.destroy();
-    if (host.isEditorClosed()) return;
+    if (host.isEditorClosed()) return null;
 
     var context: UpdateContext = .{ .host = host, .editor = &editor, .window = window };
     host.resize_handler = .{ .context = &context, .apply = UpdateContext.resize };
     defer host.resize_handler = null;
 
-    objc.msg(void, window, "center", .{});
+    placeWindow(window, previous);
     const view = objc.msg(?objc.Id, window, "contentView", .{}) orelse return error.NoContentView;
     try editor.setParent(&.{ .api = gui.window_api.cocoa, .specific = .{ .cocoa = view } });
-    if (host.isEditorClosed()) return;
+    if (host.isEditorClosed()) return null;
     try editor.show();
-    if (host.isEditorClosed()) return;
+    if (host.isEditorClosed()) return null;
     defer if (!host.isEditorClosed()) editor.hide();
 
     const delegate = try createDelegate(window);
@@ -127,6 +128,11 @@ pub fn run(plugin: *const Plugin, host: *Host) !void {
     defer source.cancel();
 
     objc.msg(void, app, "run", .{});
+    const frame = objc.msg(Rect, window, "frame", .{});
+    return .{
+        .x = @intFromFloat(@round(frame.origin.x)),
+        .y = @intFromFloat(@round(frame.origin.y + frame.size.height)),
+    };
 }
 
 fn application() objc.Id {
@@ -136,6 +142,36 @@ fn application() objc.Id {
 const Point = extern struct { x: f64 = 0, y: f64 = 0 };
 const Size = extern struct { width: f64, height: f64 };
 const Rect = extern struct { origin: Point = .{}, size: Size };
+
+fn placeWindow(window: objc.Id, previous: ?state.Position) void {
+    if (previous) |position| {
+        const size = objc.msg(Rect, window, "frame", .{}).size;
+        const screens = objc.msg(objc.Id, objc.class("NSScreen"), "screens", .{});
+        const count = objc.msg(usize, screens, "count", .{});
+        for (0..count) |index| {
+            const screen = objc.msg(objc.Id, screens, "objectAtIndex:", .{index});
+            const visible = objc.msg(Rect, screen, "visibleFrame", .{});
+            const point = fitPosition(position, size, visible) orelse continue;
+            objc.msg(void, window, "setFrameTopLeftPoint:", .{point});
+            return;
+        }
+    }
+    objc.msg(void, window, "center", .{});
+}
+
+// AppKit's screen coordinates increase upwards. Keep the title bar accessible
+// even when the restored editor has grown beyond the available space.
+fn fitPosition(position: state.Position, size: Size, visible: Rect) ?Point {
+    const x: f64 = @floatFromInt(position.x);
+    const y: f64 = @floatFromInt(position.y);
+    const right = visible.origin.x + visible.size.width;
+    const top = visible.origin.y + visible.size.height;
+    if (x < visible.origin.x or x >= right or y <= visible.origin.y or y > top) return null;
+    return .{
+        .x = @max(visible.origin.x, @min(x, right - size.width)),
+        .y = @min(top, @max(y, visible.origin.y + size.height)),
+    };
+}
 
 fn contentSize(editor: *const Plugin.Editor) Size {
     return .{ .width = @floatFromInt(editor.width), .height = @floatFromInt(editor.height) };
@@ -268,6 +304,19 @@ const SignalHandler = struct {
         std.posix.sigaction(self.signal, &self.previous, null);
     }
 };
+
+test "restore on a secondary screen and keep a larger editor visible" {
+    const screen: Rect = .{
+        .origin = .{ .x = -1200, .y = 20 },
+        .size = .{ .width = 1200, .height = 800 },
+    };
+    const size: Size = .{ .width = 400, .height = 300 };
+    try testing.expectEqual(Point{ .x = -960, .y = 800 }, fitPosition(.{ .x = -960, .y = 800 }, size, screen).?);
+    try testing.expectEqual(Point{ .x = -400, .y = 320 }, fitPosition(.{ .x = -90, .y = 190 }, size, screen).?);
+    try testing.expect(fitPosition(.{ .x = 10, .y = 400 }, size, screen) == null);
+    const large: Size = .{ .width = 1600, .height = 1000 };
+    try testing.expectEqual(Point{ .x = -1200, .y = 820 }, fitPosition(.{ .x = -400, .y = 500 }, large, screen).?);
+}
 
 test "use the executable named in Info.plist even when the bundle name differs" {
     const pool = objc.pushPool();

@@ -44,6 +44,62 @@ pub fn close(self: *@This()) void {
     self.lib.close();
 }
 
+fn stateExtension(self: *const @This()) ?*const clap.ext.state.Plugin {
+    const raw = self.instance.getExtension(self.instance, clap.ext.state.id) orelse return null;
+    return @ptrCast(@alignCast(raw));
+}
+
+const StateInput = struct {
+    remaining: []const u8,
+
+    fn read(stream: *const clap.IStream, buffer: *anyopaque, size: u64) callconv(.c) i64 {
+        const self: *@This() = @ptrCast(@alignCast(stream.ctx.?));
+        const count = @min(size, self.remaining.len);
+        const out: [*]u8 = @ptrCast(buffer);
+        @memcpy(out[0..count], self.remaining[0..count]);
+        self.remaining = self.remaining[count..];
+        return @intCast(count);
+    }
+};
+
+/// Call on the main thread before creating the editor. A failed load may
+/// have partially modified the instance.
+pub fn loadState(self: *const @This(), bytes: []const u8) !void {
+    const api = self.stateExtension() orelse return error.NoStateExtension;
+    var input: StateInput = .{ .remaining = bytes };
+    if (!api.load(self.instance, &.{ .ctx = &input, .read = StateInput.read })) return error.StateLoadFailed;
+}
+
+const StateOutput = struct {
+    writer: *std.Io.Writer,
+    remaining: usize,
+    failed: bool = false,
+
+    fn write(stream: *const clap.OStream, buffer: *const anyopaque, size: u64) callconv(.c) i64 {
+        const self: *@This() = @ptrCast(@alignCast(stream.ctx.?));
+        if (self.failed) return -1;
+        if (size > self.remaining) {
+            self.failed = true;
+            return -1;
+        }
+        const bytes: [*]const u8 = @ptrCast(buffer);
+        self.writer.writeAll(bytes[0..@intCast(size)]) catch {
+            self.failed = true;
+            return -1;
+        };
+        self.remaining -= @intCast(size);
+        return @intCast(size);
+    }
+};
+
+/// Call on the main thread. Plugins without clap.state save only the window position.
+pub fn saveState(self: *const @This(), writer: *std.Io.Writer, limit: usize) !void {
+    const api = self.stateExtension() orelse return;
+    var output: StateOutput = .{ .writer = writer, .remaining = limit };
+    const saved = api.save(self.instance, &.{ .ctx = &output, .write = StateOutput.write });
+    if (!saved or output.failed) return error.StateSaveFailed;
+}
+
 pub const Editor = struct {
     plugin: *const clap.Plugin,
     api: *const gui.Plugin,
