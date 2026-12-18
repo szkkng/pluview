@@ -3,7 +3,7 @@ const clap = @import("clap");
 const gui = clap.ext.gui;
 const params = clap.ext.params;
 const Plugin = @import("Plugin.zig");
-const EditorSize = @import("Size.zig");
+const Size = @import("geometry.zig").Size;
 const MainThreadWaker = @import("platform.zig").MainThreadWaker;
 const Host = @This();
 
@@ -93,7 +93,7 @@ fn onEditorClosed(host: *const clap.Host, _: bool) callconv(.c) void {
     self.waker.wake();
 }
 
-pub fn takePendingSize(self: *Host) ?EditorSize {
+pub fn takePendingSize(self: *Host) ?Size {
     const size = self.pending_size.swap(0, .acquire);
     if (size == 0) return null;
     return .{ .width = size >> 16, .height = size & 0xffff };
@@ -278,7 +278,7 @@ test "keep the last valid resize until the main thread consumes it" {
 }
 
 test "apply a main-thread resize immediately and drop the pending one" {
-    const Size = struct {
+    const ResizeRecorder = struct {
         width: u32 = 0,
         height: u32 = 0,
 
@@ -292,19 +292,19 @@ test "apply a main-thread resize immediately and drop the pending one" {
         }
     };
 
-    var size: Size = .{};
+    var recorder: ResizeRecorder = .{};
     var host = try init();
     defer host.deinit();
-    host.resize_handler = .{ .context = &size, .apply = Size.apply };
+    host.resize_handler = .{ .context = &recorder, .apply = ResizeRecorder.apply };
     const clap_host = host.interface();
 
-    const worker = try std.Thread.spawn(.{}, Size.request, .{&clap_host});
+    const worker = try std.Thread.spawn(.{}, ResizeRecorder.request, .{&clap_host});
     worker.join();
-    try std.testing.expectEqual(Size{}, size);
+    try std.testing.expectEqual(ResizeRecorder{}, recorder);
     try std.testing.expect(host.pending_size.load(.monotonic) != 0);
 
     try std.testing.expect(host_gui.requestResize(&clap_host, 384, 252));
-    try std.testing.expectEqual(Size{ .width = 384, .height = 252 }, size);
+    try std.testing.expectEqual(ResizeRecorder{ .width = 384, .height = 252 }, recorder);
     try std.testing.expect(host.takePendingSize() == null);
 }
 

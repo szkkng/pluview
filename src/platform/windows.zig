@@ -4,8 +4,9 @@ const windows = std.os.windows;
 const ntdll = windows.ntdll;
 const clap = @import("clap");
 const gui = clap.ext.gui;
-const Position = @import("../Position.zig");
-const Size = @import("../Size.zig");
+const geometry = @import("../geometry.zig");
+const Position = geometry.Position;
+const Size = geometry.Size;
 
 extern "kernel32" fn GetThreadErrorMode() callconv(.winapi) u32;
 extern "kernel32" fn SetThreadErrorMode(u32, ?*u32) callconv(.winapi) windows.BOOL;

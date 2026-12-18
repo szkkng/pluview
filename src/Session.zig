@@ -1,8 +1,9 @@
 const std = @import("std");
 const Host = @import("Host.zig");
 const Plugin = @import("Plugin.zig");
-const Position = @import("Position.zig");
-const Size = @import("Size.zig");
+const geometry = @import("geometry.zig");
+const Position = geometry.Position;
+const Size = geometry.Size;
 const platform = @import("platform.zig");
 const Session = @This();
 

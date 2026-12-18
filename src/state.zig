@@ -3,7 +3,7 @@ const Io = std.Io;
 const testing = std.testing;
 const clap = @import("clap");
 const Plugin = @import("Plugin.zig");
-const Position = @import("Position.zig");
+const Position = @import("geometry.zig").Position;
 
 // State file layout (byte offsets, little-endian integers).
 //

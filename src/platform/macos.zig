@@ -3,8 +3,9 @@ const testing = std.testing;
 const dispatch = std.c.dispatch;
 const clap = @import("clap");
 const gui = clap.ext.gui;
-const Position = @import("../Position.zig");
-const EditorSize = @import("../Size.zig");
+const geometry = @import("../geometry.zig");
+const Position = geometry.Position;
+const Size = geometry.Size;
 const objc = @import("objc.zig");
 const nil: ?objc.Id = null;
 
@@ -106,7 +107,7 @@ pub const EventLoop = struct {
         waker: MainThreadWaker,
         context: anytype,
         comptime onWake: fn (@TypeOf(context)) void,
-        comptime onScale: fn (@TypeOf(context), f64) EditorSize,
+        comptime onScale: fn (@TypeOf(context), f64) Size,
     ) !void {
         _ = onScale;
 
@@ -151,7 +152,7 @@ pub const EventLoop = struct {
             ?objc.Id,
             objc.class("NSEvent"),
             "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:",
-            .{ application_defined, Point{}, @as(usize, 0), @as(f64, 0), @as(isize, 0), nil, @as(i16, 0), @as(isize, 0), @as(isize, 0) },
+            .{ application_defined, NSPoint{}, @as(usize, 0), @as(f64, 0), @as(isize, 0), nil, @as(i16, 0), @as(isize, 0), @as(isize, 0) },
         ) orelse return;
         objc.msg(void, app, "postEvent:atStart:", .{ event, objc.yes });
     }
@@ -161,18 +162,18 @@ fn application() objc.Id {
     return objc.msg(objc.Id, objc.class("NSApplication"), "sharedApplication", .{});
 }
 
-const Point = extern struct { x: f64 = 0, y: f64 = 0 };
+const NSPoint = extern struct { x: f64 = 0, y: f64 = 0 };
 
-const Size = extern struct {
+const NSSize = extern struct {
     width: f64,
     height: f64,
 
-    fn init(width: u32, height: u32) Size {
+    fn init(width: u32, height: u32) NSSize {
         return .{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
     }
 };
 
-const Rect = extern struct { origin: Point = .{}, size: Size };
+const NSRect = extern struct { origin: NSPoint = .{}, size: NSSize };
 
 pub const Window = struct {
     handle: objc.Id,
@@ -181,7 +182,7 @@ pub const Window = struct {
 
     pub fn init(title: [*:0]const u8) !Window {
         const name = objc.fromUtf8(title) orelse return error.InvalidString;
-        const content_rect = Rect{ .size = Size.init(0, 0) };
+        const content_rect = NSRect{ .size = NSSize.init(0, 0) };
         const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
         const buffered: usize = 2;
         const allocated = objc.msg(objc.Id, objc.class("NSWindow"), "alloc", .{});
@@ -209,19 +210,19 @@ pub const Window = struct {
         return null;
     }
 
-    pub fn setContentSize(self: Window, size: EditorSize) !void {
-        objc.msg(void, self.handle, "setContentSize:", .{Size.init(size.width, size.height)});
+    pub fn setContentSize(self: Window, size: Size) !void {
+        objc.msg(void, self.handle, "setContentSize:", .{NSSize.init(size.width, size.height)});
     }
 
     pub fn place(self: Window, previous: ?Position) void {
         const window = self.handle;
         if (previous) |saved| {
-            const size = objc.msg(Rect, window, "frame", .{}).size;
+            const size = objc.msg(NSRect, window, "frame", .{}).size;
             const screens = objc.msg(objc.Id, objc.class("NSScreen"), "screens", .{});
             const count = objc.msg(usize, screens, "count", .{});
             for (0..count) |index| {
                 const screen = objc.msg(objc.Id, screens, "objectAtIndex:", .{index});
-                const visible = objc.msg(Rect, screen, "visibleFrame", .{});
+                const visible = objc.msg(NSRect, screen, "visibleFrame", .{});
                 const point = fitPosition(saved, size, visible) orelse continue;
                 objc.msg(void, window, "setFrameTopLeftPoint:", .{point});
                 return;
@@ -231,7 +232,7 @@ pub const Window = struct {
     }
 
     pub fn position(self: Window) Position {
-        const frame = objc.msg(Rect, self.handle, "frame", .{});
+        const frame = objc.msg(NSRect, self.handle, "frame", .{});
         return .{
             .x = @intFromFloat(@round(frame.origin.x)),
             .y = @intFromFloat(@round(frame.origin.y + frame.size.height)),
@@ -241,7 +242,7 @@ pub const Window = struct {
 
 // AppKit's screen coordinates increase upwards. Keep the title bar accessible
 // even when the restored editor has grown beyond the available space.
-fn fitPosition(position: Position, size: Size, visible: Rect) ?Point {
+fn fitPosition(position: Position, size: NSSize, visible: NSRect) ?NSPoint {
     const x: f64 = @floatFromInt(position.x);
     const y: f64 = @floatFromInt(position.y);
     const right = visible.origin.x + visible.size.width;
@@ -351,16 +352,16 @@ const SignalHandler = struct {
 };
 
 test "restore on a secondary screen and keep a larger editor visible" {
-    const screen: Rect = .{
+    const screen: NSRect = .{
         .origin = .{ .x = -1200, .y = 20 },
         .size = .{ .width = 1200, .height = 800 },
     };
-    const size: Size = .{ .width = 400, .height = 300 };
-    try testing.expectEqual(Point{ .x = -960, .y = 800 }, fitPosition(.{ .x = -960, .y = 800 }, size, screen).?);
-    try testing.expectEqual(Point{ .x = -400, .y = 320 }, fitPosition(.{ .x = -90, .y = 190 }, size, screen).?);
+    const size: NSSize = .{ .width = 400, .height = 300 };
+    try testing.expectEqual(NSPoint{ .x = -960, .y = 800 }, fitPosition(.{ .x = -960, .y = 800 }, size, screen).?);
+    try testing.expectEqual(NSPoint{ .x = -400, .y = 320 }, fitPosition(.{ .x = -90, .y = 190 }, size, screen).?);
     try testing.expect(fitPosition(.{ .x = 10, .y = 400 }, size, screen) == null);
-    const large: Size = .{ .width = 1600, .height = 1000 };
-    try testing.expectEqual(Point{ .x = -1200, .y = 820 }, fitPosition(.{ .x = -400, .y = 500 }, large, screen).?);
+    const large: NSSize = .{ .width = 1600, .height = 1000 };
+    try testing.expectEqual(NSPoint{ .x = -1200, .y = 820 }, fitPosition(.{ .x = -400, .y = 500 }, large, screen).?);
 }
 
 test "reject a loadable library without clap_entry" {

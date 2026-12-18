@@ -1,7 +1,7 @@
 const std = @import("std");
 const clap = @import("clap");
 const gui = clap.ext.gui;
-const Size = @import("Size.zig");
+const Size = @import("geometry.zig").Size;
 const Plugin = @This();
 const Descriptor = clap.Plugin.Descriptor;
 
