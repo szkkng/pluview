@@ -6,11 +6,18 @@ pluview loads your plugin and opens its editor in a native window without
 processing audio. It lets you quickly iterate on UI elements that don't
 depend on audio.
 
+## Requirements
+
+- macOS
+- Zig 0.17.1
+
+Windows support is in progress.
+
 ## Build and run
 
-Currently macOS only. Requires Zig 0.17.1 and the macOS SDK.
-
 ```bash
+git clone https://github.com/szkkng/pluview.git
+cd pluview
 zig build --release=safe
 ./zig-out/bin/pluview path/to/MyPlugin.clap
 ```
