@@ -47,11 +47,10 @@ pub fn load(
     if (std.mem.readInt(u32, bytes[4..8], .little) != version) return error.UnsupportedStateVersion;
 
     const body = bytes[header_size..];
-    const saved_id = std.mem.sliceTo(body, 0);
-    if (saved_id.len == 0 or saved_id.len == body.len) return error.InvalidStateFile;
+    const saved_id, const payload = std.mem.cutScalar(u8, body, 0) orelse return error.InvalidStateFile;
+    if (saved_id.len == 0) return error.InvalidStateFile;
     if (!std.mem.eql(u8, saved_id, id)) return error.PluginMismatch;
 
-    const payload = body[saved_id.len + 1 ..];
     if (payload.len > 0) try plugin.loadState(payload);
 
     return .{
@@ -124,10 +123,7 @@ const Mock = struct {
         self.descriptor.id = self.id;
         self.instance.getExtension = extension;
         self.instance.plugin_data = self;
-        var result: Plugin = undefined;
-        result.instance = &self.instance;
-        result.descriptor = &self.descriptor;
-        return result;
+        return .{ .descriptor = &self.descriptor, .instance = &self.instance };
     }
 
     fn fromPlugin(instance: *const clap.Plugin) *Mock {

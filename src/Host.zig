@@ -4,6 +4,7 @@ const gui = clap.ext.gui;
 const params = clap.ext.params;
 const Plugin = @import("Plugin.zig");
 const MainThreadWaker = @import("platform.zig").MainThreadWaker;
+const Host = @This();
 
 waker: MainThreadWaker,
 main_thread_id: std.Thread.Id,
@@ -20,19 +21,19 @@ pending_size: std.atomic.Value(u32) = .init(0),
 editor_closed: std.atomic.Value(bool) = .init(false),
 
 /// Call on the main thread.
-pub fn init() !@This() {
+pub fn init() !Host {
     return .{
         .waker = try .init(),
         .main_thread_id = std.Thread.getCurrentId(),
     };
 }
 
-pub fn deinit(self: *@This()) void {
+pub fn deinit(self: *Host) void {
     self.waker.deinit();
 }
 
 /// Keep the host at a stable address while the interface is in use.
-pub fn interface(self: *@This()) clap.Host {
+pub fn interface(self: *Host) clap.Host {
     return .{
         .host_data = self,
         .name = "pluview",
@@ -91,13 +92,13 @@ fn onEditorClosed(host: *const clap.Host, _: bool) callconv(.c) void {
     self.waker.wake();
 }
 
-pub fn takePendingSize(self: *@This()) ?struct { width: u32, height: u32 } {
+pub fn takePendingSize(self: *Host) ?struct { width: u32, height: u32 } {
     const size = self.pending_size.swap(0, .acquire);
     if (size == 0) return null;
     return .{ .width = size >> 16, .height = size & 0xffff };
 }
 
-pub fn isEditorClosed(self: *const @This()) bool {
+pub fn isEditorClosed(self: *const Host) bool {
     return self.editor_closed.load(.acquire);
 }
 
@@ -115,7 +116,7 @@ const host_params: params.Host = .{
 
 fn ignoreProcessingRequest(_: *const clap.Host) callconv(.c) void {}
 
-fn fromClap(host: *const clap.Host) *@This() {
+fn fromClap(host: *const clap.Host) *Host {
     return @ptrCast(@alignCast(host.host_data.?));
 }
 
@@ -133,7 +134,7 @@ fn requestFlush(host: *const clap.Host) callconv(.c) void {
 
 /// Call on the main thread while the plugin is inactive.
 /// Does nothing once the editor has closed.
-pub fn update(self: *@This(), plugin: *const clap.Plugin) void {
+pub fn update(self: *Host, plugin: *const clap.Plugin) void {
     if (self.isEditorClosed()) return;
     const callback = self.callback_requested.swap(false, .acquire);
     const flush = self.flush_requested.swap(false, .acquire);
@@ -142,7 +143,7 @@ pub fn update(self: *@This(), plugin: *const clap.Plugin) void {
 }
 
 /// Deliver the last edit if the window closed before the next wake.
-pub fn flushPending(self: *@This(), plugin: *const clap.Plugin) void {
+pub fn flushPending(self: *Host, plugin: *const clap.Plugin) void {
     if (!self.isEditorClosed() and self.flush_requested.swap(false, .acquire)) flushParams(plugin);
 }
 
