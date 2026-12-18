@@ -2,75 +2,25 @@ const std = @import("std");
 const testing = std.testing;
 const windows = std.os.windows;
 const ntdll = windows.ntdll;
+const win32 = @import("win32.zig");
 const clap = @import("clap");
 const gui = clap.ext.gui;
 const geometry = @import("../geometry.zig");
 const Position = geometry.Position;
 const Size = geometry.Size;
 
-extern "kernel32" fn GetThreadErrorMode() callconv(.winapi) u32;
-extern "kernel32" fn SetThreadErrorMode(u32, ?*u32) callconv(.winapi) windows.BOOL;
-extern "kernel32" fn LoadLibraryExW(windows.LPCWSTR, ?windows.HANDLE, windows.DWORD) callconv(.winapi) ?windows.HMODULE;
-extern "kernel32" fn GetProcAddress(windows.HMODULE, windows.LPCSTR) callconv(.winapi) ?windows.FARPROC;
-extern "kernel32" fn FormatMessageW(u32, ?*const anyopaque, u32, u32, [*]u16, u32, ?*anyopaque) callconv(.winapi) u32;
-
-const WNDCLASSW = extern struct {
-    style: u32 = 0,
-    procedure: *const fn (windows.HWND, u32, usize, isize) callconv(.winapi) isize,
-    class_extra: i32 = 0,
-    window_extra: i32 = 0,
-    instance: windows.HINSTANCE,
-    icon: ?windows.HICON = null,
-    cursor: ?windows.HCURSOR,
-    background: ?windows.HBRUSH = null,
-    menu: ?windows.LPCWSTR = null,
-    name: windows.LPCWSTR,
-};
-
-const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
-
-const MSG = extern struct {
-    window: ?windows.HWND,
-    message: u32,
-    wparam: usize,
-    lparam: isize,
-    time: u32,
-    point: extern struct { x: i32, y: i32 },
-};
-
-extern "user32" fn RegisterClassW(*const WNDCLASSW) callconv(.winapi) windows.ATOM;
-extern "user32" fn UnregisterClassW(windows.LPCWSTR, windows.HINSTANCE) callconv(.winapi) windows.BOOL;
-extern "user32" fn LoadCursorW(?windows.HINSTANCE, windows.LPCWSTR) callconv(.winapi) ?windows.HCURSOR;
-extern "user32" fn CreateWindowExW(u32, windows.LPCWSTR, windows.LPCWSTR, u32, i32, i32, i32, i32, ?windows.HWND, ?windows.HMENU, windows.HINSTANCE, ?*anyopaque) callconv(.winapi) ?windows.HWND;
-extern "user32" fn DestroyWindow(windows.HWND) callconv(.winapi) windows.BOOL;
-extern "user32" fn DefWindowProcW(windows.HWND, u32, usize, isize) callconv(.winapi) isize;
-extern "user32" fn ShowWindow(windows.HWND, i32) callconv(.winapi) windows.BOOL;
-extern "user32" fn GetDpiForWindow(windows.HWND) callconv(.winapi) u32;
-extern "user32" fn AdjustWindowRectExForDpi(*RECT, u32, windows.BOOL, u32, u32) callconv(.winapi) windows.BOOL;
-extern "user32" fn SetPropW(windows.HWND, windows.LPCWSTR, *const anyopaque) callconv(.winapi) windows.BOOL;
-extern "user32" fn GetPropW(windows.HWND, windows.LPCWSTR) callconv(.winapi) ?*anyopaque;
-extern "user32" fn RemovePropW(windows.HWND, windows.LPCWSTR) callconv(.winapi) ?*anyopaque;
-extern "user32" fn GetWindowRect(windows.HWND, *RECT) callconv(.winapi) windows.BOOL;
-extern "user32" fn SetWindowPos(windows.HWND, ?windows.HWND, i32, i32, i32, i32, u32) callconv(.winapi) windows.BOOL;
-extern "user32" fn MsgWaitForMultipleObjectsEx(u32, [*]const windows.HANDLE, u32, u32, u32) callconv(.winapi) u32;
-extern "user32" fn PeekMessageW(*MSG, ?windows.HWND, u32, u32, u32) callconv(.winapi) windows.BOOL;
-extern "user32" fn TranslateMessage(*const MSG) callconv(.winapi) windows.BOOL;
-extern "user32" fn DispatchMessageW(*const MSG) callconv(.winapi) isize;
-extern "user32" fn PostQuitMessage(i32) callconv(.winapi) void;
-
 pub const App = struct {
     previous_error_mode: u32,
 
     pub fn init() App {
         // Report loader failures to the CLI without a system error dialog.
-        const SEM_FAILCRITICALERRORS = 0x0001;
-        const previous = GetThreadErrorMode();
-        _ = SetThreadErrorMode(previous | SEM_FAILCRITICALERRORS, null);
+        const previous = win32.GetThreadErrorMode();
+        _ = win32.SetThreadErrorMode(previous | win32.SEM_FAILCRITICALERRORS, null);
         return .{ .previous_error_mode = previous };
     }
 
     pub fn deinit(self: App) void {
-        _ = SetThreadErrorMode(self.previous_error_mode, null);
+        _ = win32.SetThreadErrorMode(self.previous_error_mode, null);
     }
 };
 
@@ -90,24 +40,20 @@ pub fn loadEntry(_: std.Io, path: [:0]const u8, diagnostic: *std.Io.Writer) !*co
     wide[len] = 0;
 
     // Resolve dependencies beside the plugin and in System32.
-    const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x100;
-    const LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800;
-    const flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
-    const module = LoadLibraryExW(&wide, null, flags) orelse {
+    const flags = win32.LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | win32.LOAD_LIBRARY_SEARCH_SYSTEM32;
+    const module = win32.LoadLibraryExW(&wide, null, flags) orelse {
         try writeLoadError(diagnostic, windows.GetLastError());
         return error.LibraryLoadFailed;
     };
-    const entry = GetProcAddress(module, "clap_entry") orelse return error.NoClapEntry;
+    const entry = win32.GetProcAddress(module, "clap_entry") orelse return error.NoClapEntry;
     return @ptrCast(@alignCast(entry));
 }
 
 fn writeLoadError(diagnostic: *std.Io.Writer, err: windows.Win32Error) !void {
     const code = @backingInt(err);
-    const FORMAT_MESSAGE_FROM_SYSTEM = 0x1000;
-    const FORMAT_MESSAGE_IGNORE_INSERTS = 0x0200;
-    const flags = FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS;
+    const flags = win32.FORMAT_MESSAGE_FROM_SYSTEM | win32.FORMAT_MESSAGE_IGNORE_INSERTS;
     var buffer: [512]u16 = undefined;
-    const len = FormatMessageW(flags, null, code, 0, &buffer, buffer.len, null);
+    const len = win32.FormatMessageW(flags, null, code, 0, &buffer, buffer.len, null);
     try diagnostic.print("Win32 error {d}", .{code});
     if (len != 0) {
         const message = std.mem.trimEnd(u16, buffer[0..len], &.{ '\r', '\n' });
@@ -148,9 +94,6 @@ pub const MainThreadWaker = struct {
 };
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("pluview");
-const WM_CLOSE = 0x0010;
-const WM_QUIT = 0x0012;
-const WM_DPICHANGED = 0x02e0;
 
 const ScaleHandler = struct {
     context: *anyopaque,
@@ -160,8 +103,7 @@ const ScaleHandler = struct {
 };
 
 fn scaleFactor(dpi: u32) f64 {
-    const USER_DEFAULT_SCREEN_DPI = 96;
-    return @as(f64, @floatFromInt(dpi)) / USER_DEFAULT_SCREEN_DPI;
+    return @as(f64, @floatFromInt(dpi)) / win32.USER_DEFAULT_SCREEN_DPI;
 }
 
 fn instance() windows.HINSTANCE {
@@ -174,16 +116,16 @@ fn windowProc(
     wparam: usize,
     lparam: isize,
 ) callconv(.winapi) isize {
-    if (message == WM_CLOSE) {
+    if (message == win32.WM_CLOSE) {
         // DefWindowProc would destroy the parent before the editor.
         EventLoop.stop();
         return 0;
     }
-    if (message == WM_DPICHANGED) {
-        if (GetPropW(handle, ScaleHandler.key)) |raw| {
+    if (message == win32.WM_DPICHANGED) {
+        if (win32.GetPropW(handle, ScaleHandler.key)) |raw| {
             const handler: *const ScaleHandler = @ptrCast(@alignCast(raw));
             const dpi: u16 = @truncate(wparam);
-            const suggested: *const RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
+            const suggested: *const win32.RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
             // Use only the suggested position. The editor determines the client size.
             const size = handler.apply(handler.context, scaleFactor(dpi));
             const window: Window = .{ .handle = handle };
@@ -193,23 +135,22 @@ fn windowProc(
             return 0;
         }
     }
-    return DefWindowProcW(handle, message, wparam, lparam);
+    return win32.DefWindowProcW(handle, message, wparam, lparam);
 }
 
 pub const EventLoop = struct {
     pub fn init() !EventLoop {
-        const IDC_ARROW: windows.LPCWSTR = @ptrFromInt(32512);
-        if (RegisterClassW(&.{
+        if (win32.RegisterClassW(&.{
             .procedure = windowProc,
             .instance = instance(),
-            .cursor = LoadCursorW(null, IDC_ARROW),
+            .cursor = win32.LoadCursorW(null, win32.IDC_ARROW),
             .name = class_name,
         }) == 0) return error.WindowClassRegistrationFailed;
         return .{};
     }
 
     pub fn deinit(_: EventLoop) void {
-        _ = UnregisterClassW(class_name, instance());
+        _ = win32.UnregisterClassW(class_name, instance());
     }
 
     pub fn run(
@@ -228,14 +169,12 @@ pub const EventLoop = struct {
                 }
             }.f,
         };
-        if (!SetPropW(parent.handle, ScaleHandler.key, &handler).toBool()) return error.WindowSetupFailed;
-        defer _ = RemovePropW(parent.handle, ScaleHandler.key);
+        if (!win32.SetPropW(parent.handle, ScaleHandler.key, &handler).toBool()) return error.WindowSetupFailed;
+        defer _ = win32.RemovePropW(parent.handle, ScaleHandler.key);
 
         // Only expose the parent once the child editor is ready.
-        const SW_SHOW = 5;
-        const SW_HIDE = 0;
-        _ = ShowWindow(parent.handle, SW_SHOW);
-        defer _ = ShowWindow(parent.handle, SW_HIDE);
+        _ = win32.ShowWindow(parent.handle, win32.SW_SHOW);
+        defer _ = win32.ShowWindow(parent.handle, win32.SW_HIDE);
         try pump(waker, context, onWake);
     }
 
@@ -244,35 +183,30 @@ pub const EventLoop = struct {
         context: anytype,
         comptime onWake: fn (@TypeOf(context)) void,
     ) !void {
-        const INFINITE = 0xffffffff;
-        const QS_ALLINPUT = 0x1cff;
-        const MWMO_INPUTAVAILABLE = 0x0004;
-        const WAIT_OBJECT_0 = 0;
-        const PM_REMOVE = 0x0001;
         while (true) {
-            const result = MsgWaitForMultipleObjectsEx(
+            const result = win32.MsgWaitForMultipleObjectsEx(
                 1,
                 &.{waker.event},
-                INFINITE,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
+                win32.INFINITE,
+                win32.QS_ALLINPUT,
+                win32.MWMO_INPUTAVAILABLE,
             );
-            if (result > WAIT_OBJECT_0 + 1) return error.MessageWaitFailed;
+            if (result > win32.WAIT_OBJECT_0 + 1) return error.MessageWaitFailed;
 
             // If the wait reports queued input, waker.event may still be signaled.
-            if (result == WAIT_OBJECT_0 or try waker.takePending()) onWake(context);
+            if (result == win32.WAIT_OBJECT_0 or try waker.takePending()) onWake(context);
 
-            var msg: MSG = undefined;
-            if (PeekMessageW(&msg, null, 0, 0, PM_REMOVE).toBool()) {
-                if (msg.message == WM_QUIT) return;
-                _ = TranslateMessage(&msg);
-                _ = DispatchMessageW(&msg);
+            var msg: win32.MSG = undefined;
+            if (win32.PeekMessageW(&msg, null, 0, 0, win32.PM_REMOVE).toBool()) {
+                if (msg.message == win32.WM_QUIT) return;
+                _ = win32.TranslateMessage(&msg);
+                _ = win32.DispatchMessageW(&msg);
             }
         }
     }
 
     pub fn stop() void {
-        PostQuitMessage(0);
+        win32.PostQuitMessage(0);
     }
 };
 
@@ -281,26 +215,21 @@ pub const Window = struct {
 
     pub const api = gui.window_api.win32;
 
-    const WS_CAPTION = 0x00c00000;
-    const WS_SYSMENU = 0x00080000;
-    const WS_MINIMIZEBOX = 0x00020000;
-    const WS_CLIPCHILDREN = 0x02000000;
-    const style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+    const style = win32.WS_CAPTION | win32.WS_SYSMENU | win32.WS_MINIMIZEBOX | win32.WS_CLIPCHILDREN;
 
     pub fn init(title: [*:0]const u8) !Window {
         var name: [windows.PATH_MAX_WIDE:0]u16 = undefined;
         const len = try windows.wtf8ToWtf16Le(&name, std.mem.span(title));
         name[len] = 0;
-        const CW_USEDEFAULT = std.math.minInt(i32);
-        const handle = CreateWindowExW(
+        const handle = win32.CreateWindowExW(
             0,
             class_name,
             &name,
             style,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            win32.CW_USEDEFAULT,
+            win32.CW_USEDEFAULT,
+            win32.CW_USEDEFAULT,
+            win32.CW_USEDEFAULT,
             null,
             null,
             instance(),
@@ -310,7 +239,7 @@ pub const Window = struct {
     }
 
     pub fn deinit(self: Window) void {
-        _ = DestroyWindow(self.handle);
+        _ = win32.DestroyWindow(self.handle);
     }
 
     pub fn parent(self: Window) !gui.Window {
@@ -318,27 +247,24 @@ pub const Window = struct {
     }
 
     pub fn scale(self: Window) ?f64 {
-        return scaleFactor(GetDpiForWindow(self.handle));
+        return scaleFactor(win32.GetDpiForWindow(self.handle));
     }
 
     pub fn setContentSize(self: Window, size: Size) !void {
-        try self.setFrame(size, GetDpiForWindow(self.handle), null);
+        try self.setFrame(size, win32.GetDpiForWindow(self.handle), null);
     }
 
-    fn setFrame(self: Window, size: Size, dpi: u32, suggested: ?*const RECT) !void {
-        var frame: RECT = .{
+    fn setFrame(self: Window, size: Size, dpi: u32, suggested: ?*const win32.RECT) !void {
+        var frame: win32.RECT = .{
             .left = 0,
             .top = 0,
             .right = @intCast(size.width),
             .bottom = @intCast(size.height),
         };
-        if (!AdjustWindowRectExForDpi(&frame, style, .FALSE, 0, dpi).toBool()) return error.WindowSizeFailed;
-        const SWP_NOMOVE = 0x0002;
-        const SWP_NOZORDER = 0x0004;
-        const SWP_NOACTIVATE = 0x0010;
-        var flags: u32 = SWP_NOZORDER | SWP_NOACTIVATE;
-        if (suggested == null) flags |= SWP_NOMOVE;
-        const ok = SetWindowPos(
+        if (!win32.AdjustWindowRectExForDpi(&frame, style, .FALSE, 0, dpi).toBool()) return error.WindowSizeFailed;
+        var flags: u32 = win32.SWP_NOZORDER | win32.SWP_NOACTIVATE;
+        if (suggested == null) flags |= win32.SWP_NOMOVE;
+        const ok = win32.SetWindowPos(
             self.handle,
             null,
             if (suggested) |rect| rect.left else 0,
@@ -356,8 +282,8 @@ pub const Window = struct {
     }
 
     pub fn position(self: Window) Position {
-        var rect: RECT = undefined;
-        if (!GetWindowRect(self.handle, &rect).toBool()) return .{ .x = 0, .y = 0 };
+        var rect: win32.RECT = undefined;
+        if (!win32.GetWindowRect(self.handle, &rect).toBool()) return .{ .x = 0, .y = 0 };
         return .{ .x = rect.left, .y = rect.top };
     }
 };
@@ -397,19 +323,19 @@ test "WM_DPICHANGED uses the suggested position and the editor's physical size" 
             }
         }.f,
     };
-    try testing.expect(SetPropW(window.handle, ScaleHandler.key, &handler).toBool());
-    defer _ = RemovePropW(window.handle, ScaleHandler.key);
+    try testing.expect(win32.SetPropW(window.handle, ScaleHandler.key, &handler).toBool());
+    defer _ = win32.RemovePropW(window.handle, ScaleHandler.key);
 
-    const suggested: RECT = .{ .left = 42, .top = 57, .right = 842, .bottom = 657 };
+    const suggested: win32.RECT = .{ .left = 42, .top = 57, .right = 842, .bottom = 657 };
     for ([_]u32{ 144, 192, 96 }, [_]f64{ 1.5, 2, 1 }) |dpi, factor| {
-        _ = windowProc(window.handle, WM_DPICHANGED, (dpi << 16) | dpi, @bitCast(@intFromPtr(&suggested)));
+        _ = windowProc(window.handle, win32.WM_DPICHANGED, (dpi << 16) | dpi, @bitCast(@intFromPtr(&suggested)));
         try testing.expectEqual(factor, scale);
-        var actual: RECT = undefined;
-        try testing.expect(GetWindowRect(window.handle, &actual).toBool());
+        var actual: win32.RECT = undefined;
+        try testing.expect(win32.GetWindowRect(window.handle, &actual).toBool());
         try testing.expectEqual(suggested.left, actual.left);
         try testing.expectEqual(suggested.top, actual.top);
-        var frame: RECT = .{ .left = 0, .top = 0, .right = 431, .bottom = 257 };
-        try testing.expect(AdjustWindowRectExForDpi(&frame, Window.style, .FALSE, 0, dpi).toBool());
+        var frame: win32.RECT = .{ .left = 0, .top = 0, .right = 431, .bottom = 257 };
+        try testing.expect(win32.AdjustWindowRectExForDpi(&frame, Window.style, .FALSE, 0, dpi).toBool());
         try testing.expectEqual(frame.right - frame.left, actual.right - actual.left);
         try testing.expectEqual(frame.bottom - frame.top, actual.bottom - actual.top);
     }
@@ -421,9 +347,6 @@ test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" 
         wakes: usize = 0,
         resized: bool = false,
 
-        extern "user32" fn PostMessageW(windows.HWND, u32, usize, isize) callconv(.winapi) windows.BOOL;
-        extern "user32" fn GetClientRect(windows.HWND, *RECT) callconv(.winapi) windows.BOOL;
-
         fn onWake(self: *@This()) void {
             self.wakes += 1;
             self.window.setContentSize(.{ .width = 431, .height = 257 }) catch return;
@@ -431,8 +354,8 @@ test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" 
         }
 
         fn expectSize(window: Window, width: i32, height: i32) !void {
-            var rect: RECT = undefined;
-            try testing.expect(GetClientRect(window.handle, &rect).toBool());
+            var rect: win32.RECT = undefined;
+            try testing.expect(win32.GetClientRect(window.handle, &rect).toBool());
             try testing.expectEqual(width, rect.right);
             try testing.expectEqual(height, rect.bottom);
         }
@@ -452,7 +375,7 @@ test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" 
     defer waker.deinit();
     var check: Check = .{ .window = window };
     waker.wake();
-    try testing.expect(Check.PostMessageW(window.handle, WM_CLOSE, 0, 0).toBool());
+    try testing.expect(win32.PostMessageW(window.handle, win32.WM_CLOSE, 0, 0).toBool());
     try EventLoop.pump(waker, &check, Check.onWake);
     try testing.expectEqual(1, check.wakes);
     try testing.expect(check.resized);
