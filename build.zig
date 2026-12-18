@@ -1,5 +1,4 @@
 const std = @import("std");
-const zlinter = @import("zlinter");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -29,6 +28,8 @@ pub fn build(b: *std.Build) void {
     const tests = b.addRunArtifact(b.addTest(.{ .root_module = app }));
     b.step("test", "Run pluview tests").dependOn(&tests.step);
 
+    if (!b.isRoot()) return;
+    const zlinter = b.lazyImport(@This(), "zlinter") orelse return;
     var linter = zlinter.builder(b, .{});
     linter.addRule(.{ .builtin = .field_naming }, .{
         .error_field_min_len = .off,
