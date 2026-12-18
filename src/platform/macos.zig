@@ -7,8 +7,6 @@ const Position = @import("../Position.zig");
 const objc = @import("objc.zig");
 const nil: ?objc.Id = null;
 
-pub const libraryLoadError = std.c.dlerror;
-
 pub const App = AutoreleasePool;
 
 // Drain this pool before destroying the plugin. Autoreleased objects
@@ -27,14 +25,17 @@ const AutoreleasePool = struct {
     }
 };
 
-pub fn loadEntry(io: std.Io, path: [:0]const u8) !*const clap.PluginEntry {
-    return loadExecutable(try executablePath(io, path));
+pub fn loadEntry(io: std.Io, path: [:0]const u8, diagnostic: *std.Io.Writer) !*const clap.PluginEntry {
+    return loadExecutable(try executablePath(io, path), diagnostic);
 }
 
-fn loadExecutable(executable: [*:0]const u8) !*const clap.PluginEntry {
+fn loadExecutable(executable: [*:0]const u8, diagnostic: *std.Io.Writer) !*const clap.PluginEntry {
     // AppKit may still reference plugin classes after teardown or a failed load.
     // Keep the library loaded until process exit.
-    var lib = std.DynLib.openZ(executable) catch return error.LibraryLoadFailed;
+    var lib = std.DynLib.openZ(executable) catch {
+        if (std.c.dlerror()) |message| try diagnostic.writeAll(std.mem.span(message));
+        return error.LibraryLoadFailed;
+    };
     return lib.lookup(*const clap.PluginEntry, "clap_entry") orelse error.NoClapEntry;
 }
 
@@ -354,7 +355,8 @@ test "restore on a secondary screen and keep a larger editor visible" {
 }
 
 test "reject a loadable library without clap_entry" {
-    try testing.expectError(error.NoClapEntry, loadExecutable("/usr/lib/libSystem.B.dylib"));
+    var diagnostic = std.Io.Writer.failing;
+    try testing.expectError(error.NoClapEntry, loadExecutable("/usr/lib/libSystem.B.dylib", &diagnostic));
 }
 
 test "use the executable named in Info.plist even when the bundle name differs" {
@@ -392,5 +394,6 @@ test "reject an empty bundle" {
     try tmp.dir.createDirPath(testing.io, "Empty.clap");
     const path = try tmp.dir.realPathFileAlloc(testing.io, "Empty.clap", testing.allocator);
     defer testing.allocator.free(path);
-    try testing.expectError(error.InvalidBundle, loadEntry(testing.io, path));
+    var diagnostic = std.Io.Writer.failing;
+    try testing.expectError(error.InvalidBundle, loadEntry(testing.io, path, &diagnostic));
 }

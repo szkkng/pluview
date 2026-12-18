@@ -7,8 +7,22 @@ const Session = @import("Session.zig");
 const platform = @import("platform.zig");
 const state = @import("state.zig");
 
-const usage = "Usage: pluview [--state <path>] <plugin.clap> [plugin-id]\n";
-const help = usage ++
+const usage = if (platform.supports_editor)
+    "Usage: pluview [--state <path>] <plugin.clap> [plugin-id]\n"
+else
+    "Usage: pluview <plugin.clap> [plugin-id]\n";
+
+const help = if (platform.supports_editor) preview_help else usage ++
+    \\
+    \\Load and initialize a CLAP plugin. Editor preview is not available yet.
+    \\
+    \\Examples:
+    \\  pluview gain.clap
+    \\  pluview effects.clap com.example.reverb
+    \\
+;
+
+const preview_help = usage ++
     \\
     \\Preview a CLAP editor. By default, pluview opens the first plugin.
     \\If the ID doesn't match, pluview lists the available plugins.
@@ -38,20 +52,23 @@ pub fn main(init: std.process.Init) !u8 {
         .preview => |options| options,
     };
 
+    if (!platform.supports_editor and options.state_path != null) {
+        std.debug.print("error: --state requires editor support\n" ++ usage, .{});
+        return 2;
+    }
+
     const app = platform.App.init();
     defer app.deinit();
 
-    return preview(init, options) catch |err| {
-        const reason: [*:0]const u8 = switch (err) {
-            error.LibraryLoadFailed => platform.libraryLoadError() orelse @errorName(err),
-            else => @errorName(err),
-        };
-        std.log.err("{s}: {s}", .{ options.path, reason });
+    var diagnostic: std.Io.Writer.Allocating = .init(init.arena.allocator());
+    return preview(init, options, &diagnostic.writer) catch |err| {
+        const detail = diagnostic.written();
+        std.log.err("{s}: {s}", .{ options.path, if (detail.len != 0) detail else @errorName(err) });
         return 1;
     };
 }
 
-fn preview(init: std.process.Init, options: Options) !u8 {
+fn preview(init: std.process.Init, options: Options, diagnostic: *std.Io.Writer) !u8 {
     const allocator = init.arena.allocator();
     const path = try Dir.cwd().realPathFileAlloc(init.io, options.path, allocator);
 
@@ -64,7 +81,7 @@ fn preview(init: std.process.Init, options: Options) !u8 {
         }
     }
 
-    const entry = try platform.loadEntry(init.io, path);
+    const entry = try platform.loadEntry(init.io, path, diagnostic);
     const factory = try Plugin.Factory.init(entry, path);
     defer factory.deinit();
     const descriptor = if (options.plugin_id) |id|
@@ -77,6 +94,14 @@ fn preview(init: std.process.Init, options: Options) !u8 {
     const clap_host = host.interface();
     const plugin = try factory.create(&clap_host, descriptor);
     defer plugin.destroy();
+
+    if (!platform.supports_editor) {
+        const message = try allocator.print("Loaded {s} ({s}). Editor preview is not available yet.\n", .{
+            descriptor.name, descriptor.id,
+        });
+        try std.Io.File.stdout().writeStreamingAll(init.io, message);
+        return 0;
+    }
 
     const scope = platform.PluginScope.init();
     defer scope.deinit();

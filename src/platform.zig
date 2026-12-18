@@ -1,9 +1,15 @@
 //! Main thread only, except for `MainThreadWaker.wake`.
 
+const std = @import("std");
+const testing = std.testing;
+
 const impl = switch (@import("builtin").os.tag) {
     .macos => @import("platform/macos.zig"),
+    .windows => @import("platform/windows.zig"),
     else => @compileError("unsupported platform"),
 };
+
+pub const supports_editor = @hasDecl(impl, "Window");
 
 /// Keep the app alive from plugin loading through `Factory.deinit`.
 pub const App = impl.App;
@@ -23,8 +29,23 @@ pub const Window = impl.Window;
 /// main thread until the window closes or `EventLoop.stop` is called.
 pub const EventLoop = impl.EventLoop;
 
-/// The library stays loaded until process exit.
+/// Pass the absolute plugin path. Loader failures write details to
+/// `diagnostic`. The library stays loaded until process exit.
 pub const loadEntry = impl.loadEntry;
 
-/// Call immediately after `loadEntry` returns `error.LibraryLoadFailed`.
-pub const libraryLoadError = impl.libraryLoadError;
+test "report the loader error for an invalid CLAP binary" {
+    const app = App.init();
+    defer app.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const name = "Invalid.clap";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "invalid" });
+    const path = try tmp.dir.realPathFileAlloc(testing.io, name, testing.allocator);
+    defer testing.allocator.free(path);
+
+    var diagnostic: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer diagnostic.deinit();
+    try testing.expectError(error.LibraryLoadFailed, loadEntry(testing.io, path, &diagnostic.writer));
+    try testing.expect(diagnostic.written().len != 0);
+}

@@ -3,20 +3,24 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    if (target.result.os.tag != .macos) @panic("pluview currently requires macOS");
 
     const app = b.createModule(.{
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
     });
     const clap = b.dependency("clap_zig", .{});
     app.addImport("clap", clap.module("clap_zig"));
 
-    app.linkSystemLibrary("objc", .{});
-    app.linkFramework("Foundation", .{});
-    app.linkFramework("AppKit", .{ .needed = true });
+    switch (target.result.os.tag) {
+        .macos => {
+            app.linkSystemLibrary("objc", .{});
+            app.linkFramework("Foundation", .{});
+            app.linkFramework("AppKit", .{ .needed = true });
+        },
+        .windows => app.linkSystemLibrary("kernel32", .{}),
+        else => @panic("pluview requires macOS or Windows"),
+    }
 
     const exe = b.addExecutable(.{ .name = "pluview", .root_module = app });
     b.installArtifact(exe);
