@@ -3,7 +3,7 @@ const clap = @import("clap");
 const gui = clap.ext.gui;
 const params = clap.ext.params;
 const Plugin = @import("Plugin.zig");
-const MainThreadWaker = @import("platform/macos.zig").MainThreadWaker;
+const MainThreadWaker = @import("platform.zig").MainThreadWaker;
 
 waker: MainThreadWaker,
 main_thread_id: std.Thread.Id,

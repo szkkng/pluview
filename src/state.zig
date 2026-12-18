@@ -15,7 +15,7 @@ const header_size = 16;
 
 const max_state_size = 64 * 1024 * 1024;
 
-/// Top-left corner of the window frame in screen coordinates.
+/// Top-left corner of the window frame in platform-specific screen coordinates.
 pub const Position = struct { x: i32, y: i32 };
 
 pub const Snapshot = struct {
@@ -77,7 +77,7 @@ pub fn save(
     var file = try dir.createFileAtomic(io, path, .{
         .make_path = true,
         .replace = previous != null,
-        .permissions = .fromMode(0o600),
+        .permissions = if (@hasDecl(Io.File.Permissions, "fromMode")) .fromMode(0o600) else .default_file,
     });
     defer file.deinit(io);
 

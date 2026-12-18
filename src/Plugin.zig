@@ -12,13 +12,8 @@ pub const Factory = struct {
     api: *const clap.factory.plugin.Factory,
     count: u32,
 
-    /// For bundles, pass the bundle directory as `path` and its binary as `executable`.
-    pub fn open(path: [*:0]const u8, executable: [*:0]const u8) !Factory {
-        // Keep the library loaded until process exit. AppKit may still reference
-        // the plugin's classes after `close` or a failed `open`.
-        var lib = std.DynLib.openZ(executable) catch return error.LibraryLoadFailed;
-
-        const entry = lib.lookup(*const clap.PluginEntry, "clap_entry") orelse return error.NoClapEntry;
+    /// For bundles, `path` is the bundle directory.
+    pub fn init(entry: *const clap.PluginEntry, path: [*:0]const u8) !Factory {
         if (!entry.clap_version.isCompatible()) return error.IncompatibleClap;
         if (!entry.init(path)) return error.EntryInitFailed;
         errdefer entry.deinit();
@@ -36,7 +31,7 @@ pub const Factory = struct {
     }
 
     /// Call after destroying all instances. Descriptors remain valid until this call.
-    pub fn close(self: Factory) void {
+    pub fn deinit(self: Factory) void {
         self.entry.deinit();
     }
 
@@ -168,12 +163,6 @@ pub fn createEditor(self: *const Plugin, window_api: [*:0]const u8) !Editor {
     if (!api.getSize(plugin, &width, &height)) return error.EditorGetSizeFailed;
     if (!Editor.isValidSize(width, height)) return error.InvalidEditorSize;
     return .{ .plugin = plugin, .api = api, .width = width, .height = height };
-}
-
-test "reject a loadable library without clap_entry" {
-    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
-    const path = "/usr/lib/libSystem.B.dylib";
-    try std.testing.expectError(error.NoClapEntry, Factory.open(path, path));
 }
 
 test "find a plugin by its exact ID" {

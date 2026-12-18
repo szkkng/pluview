@@ -1,9 +1,9 @@
 const std = @import("std");
 const testing = std.testing;
+const Dir = std.Io.Dir;
 const Host = @import("Host.zig");
 const Plugin = @import("Plugin.zig");
-const mac = @import("platform/macos.zig");
-const objc = @import("platform/objc.zig");
+const platform = @import("platform.zig");
 const state = @import("state.zig");
 
 const usage = "Usage: pluview [--state <path>] <plugin.clap> [plugin-id]\n";
@@ -37,12 +37,12 @@ pub fn main(init: std.process.Init) !u8 {
         .preview => |options| options,
     };
 
-    const pool = objc.pushPool();
-    defer objc.popPool(pool);
+    const app = platform.App.init();
+    defer app.deinit();
 
     return preview(init, options) catch |err| {
         const reason: [*:0]const u8 = switch (err) {
-            error.LibraryLoadFailed => std.c.dlerror() orelse @errorName(err),
+            error.LibraryLoadFailed => platform.libraryLoadError() orelse @errorName(err),
             else => @errorName(err),
         };
         std.log.err("{s}: {s}", .{ options.path, reason });
@@ -52,19 +52,20 @@ pub fn main(init: std.process.Init) !u8 {
 
 fn preview(init: std.process.Init, options: Options) !u8 {
     const allocator = init.arena.allocator();
-    const path = try std.Io.Dir.cwd().realPathFileAlloc(init.io, options.path, allocator);
-    const executable = try mac.executablePath(init.io, path);
+    const path = try Dir.cwd().realPathFileAlloc(init.io, options.path, allocator);
 
     // Resolve relative paths before loading plugin code that may change cwd.
     var state_path = options.state_path;
     if (state_path) |name| {
-        if (!std.Io.Dir.path.isAbsolute(name)) {
-            state_path = try std.Io.Dir.path.join(allocator, &.{ try std.process.currentPathAlloc(init.io, allocator), name });
+        if (!Dir.path.isAbsolute(name)) {
+            const cwd = try std.process.currentPathAlloc(init.io, allocator);
+            state_path = try Dir.path.join(allocator, &.{ cwd, name });
         }
     }
 
-    const factory = try Plugin.Factory.open(path, executable);
-    defer factory.close();
+    const entry = try platform.loadEntry(init.io, path);
+    const factory = try Plugin.Factory.init(entry, path);
+    defer factory.deinit();
     const descriptor = if (options.plugin_id) |id|
         factory.find(id) orelse return unknownPluginId(factory, options.path, id)
     else
@@ -76,16 +77,15 @@ fn preview(init: std.process.Init, options: Options) !u8 {
     const plugin = try factory.create(&clap_host, descriptor);
     defer plugin.destroy();
 
-    // Let AppKit release views while the plugin instance is still alive.
-    const gui_pool = objc.pushPool();
-    defer objc.popPool(gui_pool);
+    const session = platform.Session.init(&plugin, &host);
+    defer session.deinit();
 
     const previous = if (state_path) |name|
         state.load(init.io, init.gpa, name, &plugin) catch |err| return stateError("restore", name, err)
     else
         null;
 
-    const position = try mac.run(&plugin, &host, if (previous) |p| p.position else null) orelse return 0;
+    const position = try session.run(if (previous) |p| p.position else null) orelse return 0;
     if (state_path) |name| {
         host.flushPending(plugin.instance);
         state.save(init.io, name, &plugin, position, previous) catch |err| return stateError("save", name, err);
@@ -142,7 +142,7 @@ fn parseArgs(args: []const [:0]const u8) Command {
     if (std.mem.eql(u8, first, "--state")) {
         if (args.len < 3) return .{ .invalid = "Expected a state file and a plugin path" };
         const name = args[1];
-        if (name.len == 0 or name[0] == '-' or name[name.len - 1] == '/') {
+        if (name.len == 0 or name[0] == '-' or Dir.path.isSep(name[name.len - 1])) {
             return .{ .invalid = "--state requires a file path" };
         }
         state_path = name;
@@ -151,7 +151,7 @@ fn parseArgs(args: []const [:0]const u8) Command {
 
     if (positional.len > 2) return .{ .invalid = "Too many arguments" };
     const path = positional[0];
-    if (std.mem.startsWith(u8, path, "-") or !std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, path, "/"), ".clap")) {
+    if (std.mem.startsWith(u8, path, "-") or !std.ascii.eqlIgnoreCase(Dir.path.extension(path), ".clap")) {
         return .{ .invalid = "Expected a .clap plugin" };
     }
     const plugin_id = if (positional.len == 2) positional[1] else null;
@@ -169,8 +169,14 @@ test "preview without state by default" {
     try testing.expectEqualStrings("./-gain.clap", parseArgs(&.{"./-gain.clap"}).preview.path);
 }
 
+test "require a name before the .clap extension" {
+    try testing.expect(parseArgs(&.{".clap"}) == .invalid);
+    try testing.expect(parseArgs(&.{"dir/.clap/"}) == .invalid);
+    try testing.expect(parseArgs(&.{".hidden.clap"}) == .preview);
+}
+
 test "accept --state before the plugin path" {
-    const path = "/tmp/An Effect.CLAP/";
+    const path = "An Effect.CLAP" ++ Dir.path.sep_str;
     const options = parseArgs(&.{ "--state", "My State", path }).preview;
     try testing.expectEqualStrings(path, options.path);
     try testing.expect(options.plugin_id == null);
@@ -209,7 +215,7 @@ test "reject invalid paths and unsupported argument forms" {
         &.{"--state"},
         &.{ "--state", "a.state" },
         &.{ "--state", "", "a.clap" },
-        &.{ "--state", "dir/", "a.clap" },
+        &.{ "--state", "dir" ++ Dir.path.sep_str, "a.clap" },
         &.{ "--state", "-x", "a.clap" },
         &.{ "--state", "a.state", "-x.clap" },
         &.{ "--state", "a.state", "a.vst3" },
@@ -223,7 +229,6 @@ test "reject invalid paths and unsupported argument forms" {
 test {
     _ = Host;
     _ = Plugin;
-    _ = mac;
-    _ = objc;
+    _ = platform;
     _ = state;
 }

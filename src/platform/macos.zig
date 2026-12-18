@@ -1,16 +1,42 @@
 const std = @import("std");
 const testing = std.testing;
 const dispatch = std.c.dispatch;
-const gui = @import("clap").ext.gui;
+const clap = @import("clap");
+const gui = clap.ext.gui;
 const Host = @import("../Host.zig");
 const Plugin = @import("../Plugin.zig");
 const state = @import("../state.zig");
 const objc = @import("objc.zig");
 const nil: ?objc.Id = null;
 
+pub const libraryLoadError = std.c.dlerror;
+
+pub const App = struct {
+    pool: objc.Id,
+
+    pub fn init() App {
+        return .{ .pool = objc.pushPool() };
+    }
+
+    pub fn deinit(self: App) void {
+        objc.popPool(self.pool);
+    }
+};
+
+pub fn loadEntry(io: std.Io, path: [:0]const u8) !*const clap.PluginEntry {
+    return loadExecutable(try executablePath(io, path));
+}
+
+fn loadExecutable(executable: [*:0]const u8) !*const clap.PluginEntry {
+    // AppKit may still reference plugin classes after teardown or a failed load.
+    // Keep the library loaded until process exit.
+    var lib = std.DynLib.openZ(executable) catch return error.LibraryLoadFailed;
+    return lib.lookup(*const clap.PluginEntry, "clap_entry") orelse error.NoClapEntry;
+}
+
 /// For files, returns `path` itself.
 /// For bundles, the result is valid until the current autorelease pool drains.
-pub fn executablePath(io: std.Io, path: [:0]const u8) ![*:0]const u8 {
+fn executablePath(io: std.Io, path: [:0]const u8) ![*:0]const u8 {
     const stat = try std.Io.Dir.cwd().statFile(io, path, .{});
     if (stat.kind == .file) return path;
     if (stat.kind != .directory) return error.InvalidPluginPath;
@@ -74,66 +100,88 @@ const UpdateContext = struct {
     }
 };
 
-/// Call on the main thread. Returns null if the editor closed during startup.
-pub fn run(plugin: *const Plugin, host: *Host, previous: ?state.Position) !?state.Position {
-    const app = application();
-    const regular: isize = 0;
-    if (objc.msg(objc.Bool, app, "setActivationPolicy:", .{regular}) == objc.no) return error.AppKitInitFailed;
+pub const Session = struct {
+    plugin: *const Plugin,
+    host: *Host,
+    pool: objc.Id,
 
-    const sigint = try SignalHandler.init(.INT);
-    defer sigint.deinit();
-    const sigterm = try SignalHandler.init(.TERM);
-    defer sigterm.deinit();
+    pub fn init(plugin: *const Plugin, host: *Host) Session {
+        return .{
+            .plugin = plugin,
+            .host = host,
+            // Drain the pool before destroying the plugin. Autoreleased
+            // objects may still reference it in dealloc.
+            .pool = objc.pushPool(),
+        };
+    }
 
-    var editor = try plugin.createEditor(gui.window_api.cocoa);
-    const window = createWindow(plugin.descriptor.name, contentSize(&editor)) catch |err| {
-        editor.destroy();
-        return err;
-    };
-    // The window's content view must outlive the editor.
-    defer objc.release(window);
-    defer editor.destroy();
-    if (host.isEditorClosed()) return null;
+    pub fn deinit(self: Session) void {
+        objc.popPool(self.pool);
+    }
 
-    var context: UpdateContext = .{ .host = host, .editor = &editor, .window = window };
-    host.resize_handler = .{ .context = &context, .apply = UpdateContext.resize };
-    defer host.resize_handler = null;
+    /// Returns null if the editor closes during startup.
+    pub fn run(self: Session, previous: ?state.Position) !?state.Position {
+        const plugin = self.plugin;
+        const host = self.host;
+        const app = application();
+        const regular: isize = 0;
+        if (objc.msg(objc.Bool, app, "setActivationPolicy:", .{regular}) == objc.no) return error.AppKitInitFailed;
 
-    placeWindow(window, previous);
-    const view = objc.msg(?objc.Id, window, "contentView", .{}) orelse return error.NoContentView;
-    try editor.setParent(&.{ .api = gui.window_api.cocoa, .specific = .{ .cocoa = view } });
-    if (host.isEditorClosed()) return null;
-    try editor.show();
-    if (host.isEditorClosed()) return null;
-    defer if (!host.isEditorClosed()) editor.hide();
+        const sigint = try SignalHandler.init(.INT);
+        defer sigint.deinit();
+        const sigterm = try SignalHandler.init(.TERM);
+        defer sigterm.deinit();
 
-    const delegate = try createDelegate(window);
-    defer objc.release(delegate);
+        var editor = try plugin.createEditor(gui.window_api.cocoa);
+        const window = createWindow(plugin.descriptor.name, contentSize(&editor)) catch |err| {
+            editor.destroy();
+            return err;
+        };
+        // The window's content view must outlive the editor.
+        defer objc.release(window);
+        defer editor.destroy();
+        if (host.isEditorClosed()) return null;
 
-    objc.msg(void, app, "setDelegate:", .{delegate});
-    defer objc.msg(void, app, "setDelegate:", .{nil});
-    objc.msg(void, window, "setDelegate:", .{delegate});
-    defer objc.msg(void, window, "setDelegate:", .{nil});
+        var context: UpdateContext = .{ .host = host, .editor = &editor, .window = window };
+        host.resize_handler = .{ .context = &context, .apply = UpdateContext.resize };
+        defer host.resize_handler = null;
 
-    const menu = createMainMenu();
-    defer objc.release(menu);
+        placeWindow(window, previous);
+        const view = objc.msg(?objc.Id, window, "contentView", .{}) orelse return error.NoContentView;
+        try editor.setParent(&.{ .api = gui.window_api.cocoa, .specific = .{ .cocoa = view } });
+        if (host.isEditorClosed()) return null;
+        try editor.show();
+        if (host.isEditorClosed()) return null;
+        defer if (!host.isEditorClosed()) editor.hide();
 
-    objc.msg(void, app, "setMainMenu:", .{menu});
-    defer objc.msg(void, app, "setMainMenu:", .{nil});
+        const delegate = try createDelegate(window);
+        defer objc.release(delegate);
 
-    const source = host.waker.source;
-    source.as_object().set_context(&context);
-    source.set_event_handler(UpdateContext.onWake);
-    source.as_object().activate();
-    defer source.cancel();
+        objc.msg(void, app, "setDelegate:", .{delegate});
+        defer objc.msg(void, app, "setDelegate:", .{nil});
+        objc.msg(void, window, "setDelegate:", .{delegate});
+        defer objc.msg(void, window, "setDelegate:", .{nil});
 
-    objc.msg(void, app, "run", .{});
-    const frame = objc.msg(Rect, window, "frame", .{});
-    return .{
-        .x = @intFromFloat(@round(frame.origin.x)),
-        .y = @intFromFloat(@round(frame.origin.y + frame.size.height)),
-    };
-}
+        const menu = createMainMenu();
+        defer objc.release(menu);
+
+        objc.msg(void, app, "setMainMenu:", .{menu});
+        defer objc.msg(void, app, "setMainMenu:", .{nil});
+
+        const source = host.waker.source;
+        source.as_object().set_context(&context);
+        source.set_event_handler(UpdateContext.onWake);
+        source.as_object().activate();
+        defer source.cancel();
+
+        objc.msg(void, app, "run", .{});
+        const frame = objc.msg(Rect, window, "frame", .{});
+        return .{
+            .x = @intFromFloat(@round(frame.origin.x)),
+            .y = @intFromFloat(@round(frame.origin.y + frame.size.height)),
+        };
+    }
+};
 
 fn application() objc.Id {
     return objc.msg(objc.Id, objc.class("NSApplication"), "sharedApplication", .{});
@@ -318,9 +366,13 @@ test "restore on a secondary screen and keep a larger editor visible" {
     try testing.expectEqual(Point{ .x = -1200, .y = 820 }, fitPosition(.{ .x = -400, .y = 500 }, large, screen).?);
 }
 
+test "reject a loadable library without clap_entry" {
+    try testing.expectError(error.NoClapEntry, loadExecutable("/usr/lib/libSystem.B.dylib"));
+}
+
 test "use the executable named in Info.plist even when the bundle name differs" {
-    const pool = objc.pushPool();
-    defer objc.popPool(pool);
+    const app = App.init();
+    defer app.deinit();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
@@ -345,13 +397,13 @@ test "use the executable named in Info.plist even when the bundle name differs" 
 }
 
 test "reject an empty bundle" {
-    const pool = objc.pushPool();
-    defer objc.popPool(pool);
+    const app = App.init();
+    defer app.deinit();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
 
     try tmp.dir.createDirPath(testing.io, "Empty.clap");
     const path = try tmp.dir.realPathFileAlloc(testing.io, "Empty.clap", testing.allocator);
     defer testing.allocator.free(path);
-    try testing.expectError(error.InvalidBundle, executablePath(testing.io, path));
+    try testing.expectError(error.InvalidBundle, loadEntry(testing.io, path));
 }
