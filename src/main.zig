@@ -67,6 +67,10 @@ fn preview(init: std.process.Init, options: Options) !u8 {
     var plugin = try Plugin.open(path, executable, &clap_host);
     defer plugin.close();
 
+    // Let AppKit release views while the plugin instance is still alive.
+    const gui_pool = objc.pushPool();
+    defer objc.popPool(gui_pool);
+
     const previous = if (state_path) |name|
         state.load(init.io, init.gpa, name, &plugin) catch |err| return stateError("restore", name, err)
     else

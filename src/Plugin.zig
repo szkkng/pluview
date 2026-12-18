@@ -2,7 +2,6 @@ const std = @import("std");
 const clap = @import("clap");
 const gui = clap.ext.gui;
 
-lib: std.DynLib,
 entry: *const clap.PluginEntry,
 /// Owned by the plugin and valid until `close` is called.
 descriptor: *const clap.Plugin.Descriptor,
@@ -15,8 +14,9 @@ pub fn open(
     executable: [*:0]const u8,
     host: *const clap.Host,
 ) !@This() {
+    // Keep the library loaded until process exit. AppKit may still reference
+    // the plugin's classes after `close` or a failed `open`.
     var lib = std.DynLib.openZ(executable) catch return error.LibraryLoadFailed;
-    errdefer lib.close();
 
     const entry = lib.lookup(*const clap.PluginEntry, "clap_entry") orelse return error.NoClapEntry;
     if (!entry.clap_version.isCompatible()) return error.IncompatibleClap;
@@ -35,13 +35,12 @@ pub fn open(
     errdefer instance.destroy(instance);
     if (!instance.init(instance)) return error.PluginInitFailed;
 
-    return .{ .lib = lib, .entry = entry, .descriptor = descriptor, .instance = instance };
+    return .{ .entry = entry, .descriptor = descriptor, .instance = instance };
 }
 
 pub fn close(self: *@This()) void {
     self.instance.destroy(self.instance);
     self.entry.deinit();
-    self.lib.close();
 }
 
 fn stateExtension(self: *const @This()) ?*const clap.ext.state.Plugin {
