@@ -6,10 +6,11 @@ const mac = @import("platform/macos.zig");
 const objc = @import("platform/objc.zig");
 const state = @import("state.zig");
 
-const usage = "Usage: pluview [--state <path>] <plugin.clap>\n";
+const usage = "Usage: pluview [--state <path>] <plugin.clap> [plugin-id]\n";
 const help = usage ++
     \\
-    \\Preview a CLAP editor. By default, no state is loaded or saved.
+    \\Preview a CLAP editor. By default, pluview opens the first plugin.
+    \\If the ID doesn't match, pluview lists the available plugins.
     \\
     \\  -h, --help      Show this help.
     \\  --state <path>  Restore the window position and plugin state if present.
@@ -17,6 +18,7 @@ const help = usage ++
     \\
     \\Examples:
     \\  pluview gain.clap
+    \\  pluview effects.clap com.example.reverb
     \\  pluview --state gain.state gain.clap
     \\
 ;
@@ -61,11 +63,18 @@ fn preview(init: std.process.Init, options: Options) !u8 {
         }
     }
 
+    const factory = try Plugin.Factory.open(path, executable);
+    defer factory.close();
+    const descriptor = if (options.plugin_id) |id|
+        factory.find(id) orelse return unknownPluginId(factory, options.path, id)
+    else
+        factory.descriptor(0) orelse return error.InvalidDescriptor;
+
     var host = try Host.init();
     defer host.deinit();
     const clap_host = host.interface();
-    var plugin = try Plugin.open(path, executable, &clap_host);
-    defer plugin.close();
+    const plugin = try factory.create(&clap_host, descriptor);
+    defer plugin.destroy();
 
     // Let AppKit release views while the plugin instance is still alive.
     const gui_pool = objc.pushPool();
@@ -82,6 +91,16 @@ fn preview(init: std.process.Init, options: Options) !u8 {
         state.save(init.io, name, &plugin, position, previous) catch |err| return stateError("save", name, err);
     }
     return 0;
+}
+
+fn unknownPluginId(factory: Plugin.Factory, path: []const u8, id: []const u8) u8 {
+    std.log.err("{s}: unknown plugin ID '{s}'", .{ path, id });
+    std.debug.print("Available plugins:\n", .{});
+    for (0..factory.count) |i| {
+        const desc = factory.descriptor(i) orelse continue;
+        std.debug.print("  {s} ({s})\n", .{ desc.id, desc.name });
+    }
+    return 1;
 }
 
 fn stateError(action: []const u8, path: []const u8, err: anyerror) u8 {
@@ -103,6 +122,7 @@ fn stateError(action: []const u8, path: []const u8, err: anyerror) u8 {
 
 const Options = struct {
     path: []const u8,
+    plugin_id: ?[]const u8,
     state_path: ?[]const u8,
 };
 
@@ -117,28 +137,34 @@ fn parseArgs(args: []const [:0]const u8) Command {
     const first = args[0];
     if (args.len == 1 and (std.mem.eql(u8, first, "-h") or std.mem.eql(u8, first, "--help"))) return .help;
 
+    var positional = args;
     var state_path: ?[]const u8 = null;
     if (std.mem.eql(u8, first, "--state")) {
-        if (args.len != 3) return .{ .invalid = "Expected --state <path> <plugin.clap>" };
+        if (args.len < 3) return .{ .invalid = "Expected a state file and a plugin path" };
         const name = args[1];
         if (name.len == 0 or name[0] == '-' or name[name.len - 1] == '/') {
             return .{ .invalid = "--state requires a file path" };
         }
         state_path = name;
-    } else if (args.len != 1) {
-        return .{ .invalid = "Expected a single plugin path" };
+        positional = args[2..];
     }
 
-    const path = args[args.len - 1];
+    if (positional.len > 2) return .{ .invalid = "Too many arguments" };
+    const path = positional[0];
     if (std.mem.startsWith(u8, path, "-") or !std.ascii.endsWithIgnoreCase(std.mem.trimEnd(u8, path, "/"), ".clap")) {
         return .{ .invalid = "Expected a .clap plugin" };
     }
-    return .{ .preview = .{ .path = path, .state_path = state_path } };
+    const plugin_id = if (positional.len == 2) positional[1] else null;
+    if (plugin_id) |id| {
+        if (id.len == 0 or id[0] == '-') return .{ .invalid = "Expected a plugin ID" };
+    }
+    return .{ .preview = .{ .path = path, .plugin_id = plugin_id, .state_path = state_path } };
 }
 
 test "preview without state by default" {
     const options = parseArgs(&.{"gain.clap"}).preview;
     try testing.expectEqualStrings("gain.clap", options.path);
+    try testing.expect(options.plugin_id == null);
     try testing.expect(options.state_path == null);
     try testing.expectEqualStrings("./-gain.clap", parseArgs(&.{"./-gain.clap"}).preview.path);
 }
@@ -147,7 +173,20 @@ test "accept --state before the plugin path" {
     const path = "/tmp/An Effect.CLAP/";
     const options = parseArgs(&.{ "--state", "My State", path }).preview;
     try testing.expectEqualStrings(path, options.path);
+    try testing.expect(options.plugin_id == null);
     try testing.expectEqualStrings("My State", options.state_path.?);
+}
+
+test "accept a plugin ID after the bundle path with or without --state" {
+    const id = "com.example.reverb";
+    const options = parseArgs(&.{ "effects.clap", id }).preview;
+    try testing.expectEqualStrings(id, options.plugin_id.?);
+    try testing.expect(options.state_path == null);
+
+    const saved = parseArgs(&.{ "--state", "reverb.state", "effects.clap", id }).preview;
+    try testing.expectEqualStrings("effects.clap", saved.path);
+    try testing.expectEqualStrings(id, saved.plugin_id.?);
+    try testing.expectEqualStrings("reverb.state", saved.state_path.?);
 }
 
 test "show help only when requested on its own" {
@@ -160,7 +199,9 @@ test "show help only when requested on its own" {
 test "reject invalid paths and unsupported argument forms" {
     for ([_][]const [:0]const u8{
         &.{},
-        &.{ "a.clap", "b.clap" },
+        &.{ "a.clap", "" },
+        &.{ "a.clap", "--help" },
+        &.{ "a.clap", "id", "extra" },
         &.{"a.vst3"},
         &.{"-x.clap"},
         &.{ "--", "-x.clap" },
@@ -172,6 +213,7 @@ test "reject invalid paths and unsupported argument forms" {
         &.{ "--state", "-x", "a.clap" },
         &.{ "--state", "a.state", "-x.clap" },
         &.{ "--state", "a.state", "a.vst3" },
+        &.{ "--state", "a.state", "a.clap", "id", "extra" },
         &.{ "--state=a.state", "a.clap" },
         &.{ "a.clap", "--state", "a.state" },
         &.{ "--state", "a", "--state", "b", "a.clap" },

@@ -15,8 +15,13 @@ zig build --release=safe
 ./zig-out/bin/pluview path/to/MyPlugin.clap
 ```
 
-pluview opens the first plugin in a CLAP bundle and requires an
-embeddable editor.
+pluview requires an embeddable editor. It opens the first plugin in a
+bundle by default. To open another plugin, pass its ID after the path.
+If the ID doesn't match, pluview lists the available plugins.
+
+```bash
+./zig-out/bin/pluview path/to/Effects.clap com.example.reverb
+```
 
 Use `--state` to save the window position on exit and restore it on launch.
 If the plugin supports `clap.state`, its state is saved and restored as well.
