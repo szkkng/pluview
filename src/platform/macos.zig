@@ -177,10 +177,11 @@ const NSRect = extern struct { origin: NSPoint = .{}, size: NSSize };
 
 pub const Window = struct {
     handle: objc.Id,
+    previous: ?Position,
 
     pub const api = gui.window_api.cocoa;
 
-    pub fn init(title: [*:0]const u8) !Window {
+    pub fn init(title: [*:0]const u8, previous: ?Position) !Window {
         const name = objc.fromUtf8(title) orelse return error.InvalidString;
         const content_rect = NSRect{ .size = NSSize.init(0, 0) };
         const style: usize = 1 | 2 | 4; // Titled, closable, miniaturizable.
@@ -193,7 +194,7 @@ pub const Window = struct {
             .{ content_rect, style, buffered, objc.no },
         ) orelse return error.WindowCreateFailed;
         objc.msg(void, window, "setTitle:", .{name});
-        return .{ .handle = window };
+        return .{ .handle = window, .previous = previous };
     }
 
     pub fn deinit(self: Window) void {
@@ -214,9 +215,9 @@ pub const Window = struct {
         objc.msg(void, self.handle, "setContentSize:", .{NSSize.init(size.width, size.height)});
     }
 
-    pub fn place(self: Window, previous: ?Position) void {
+    pub fn place(self: Window) void {
         const window = self.handle;
-        if (previous) |saved| {
+        if (self.previous) |saved| {
             const size = objc.msg(NSRect, window, "frame", .{}).size;
             const screens = objc.msg(objc.Id, objc.class("NSScreen"), "screens", .{});
             const count = objc.msg(usize, screens, "count", .{});

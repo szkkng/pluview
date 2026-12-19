@@ -9,8 +9,6 @@ const impl = switch (@import("builtin").os.tag) {
     else => @compileError("unsupported platform"),
 };
 
-pub const supports_state = @import("builtin").os.tag == .macos;
-
 /// Keep the app alive from plugin loading through `Factory.deinit`.
 pub const App = impl.App;
 
@@ -22,6 +20,7 @@ pub const MainThreadWaker = impl.MainThreadWaker;
 /// flush and state save. End it before destroying the plugin.
 pub const PluginScope = impl.PluginScope;
 
+/// `init` selects the initial screen. Call `place` once the editor size is known.
 /// The parent returned by `Window.parent` stays valid until `Window.deinit`.
 /// `scale` returns null for window APIs that use logical coordinates.
 pub const Window = impl.Window;

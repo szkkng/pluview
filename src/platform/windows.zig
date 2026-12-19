@@ -95,6 +95,21 @@ pub const MainThreadWaker = struct {
 
 const class_name = std.unicode.utf8ToUtf16LeStringLiteral("pluview");
 
+fn consoleHandler(event: u32) callconv(.winapi) windows.BOOL {
+    if (event != win32.CTRL_C_EVENT) return .FALSE;
+
+    // The console handler runs on a separate thread and receives no context.
+    // All pluview instances use the same window class, so check the process ID.
+    var after: ?windows.HWND = null;
+    while (win32.FindWindowExW(null, after, class_name, null)) |handle| {
+        after = handle;
+        var pid: u32 = 0;
+        _ = win32.GetWindowThreadProcessId(handle, &pid);
+        if (pid == windows.GetCurrentProcessId()) return win32.PostMessageW(handle, win32.WM_CLOSE, 0, 0);
+    }
+    return .FALSE;
+}
+
 const ScaleHandler = struct {
     context: *anyopaque,
     apply: *const fn (*anyopaque, f64) Size,
@@ -172,6 +187,9 @@ pub const EventLoop = struct {
         if (!win32.SetPropW(parent.handle, ScaleHandler.key, &handler).toBool()) return error.WindowSetupFailed;
         defer _ = win32.RemovePropW(parent.handle, ScaleHandler.key);
 
+        if (!win32.SetConsoleCtrlHandler(consoleHandler, .TRUE).toBool()) return error.ConsoleHandlerRegistrationFailed;
+        defer _ = win32.SetConsoleCtrlHandler(consoleHandler, .FALSE);
+
         // Only expose the parent once the child editor is ready.
         _ = win32.ShowWindow(parent.handle, win32.SW_SHOW);
         defer _ = win32.ShowWindow(parent.handle, win32.SW_HIDE);
@@ -210,24 +228,57 @@ pub const EventLoop = struct {
     }
 };
 
+fn monitorInfo(monitor: ?win32.HMONITOR) ?win32.MONITORINFO {
+    var info: win32.MONITORINFO = undefined;
+    info.size = @sizeOf(win32.MONITORINFO);
+    if (!win32.GetMonitorInfoW(monitor orelse return null, &info).toBool()) return null;
+    return info;
+}
+
+const Placement = struct {
+    saved: Position,
+    work: win32.RECT,
+
+    fn init(saved: Position) ?Placement {
+        const point = win32.POINT{ .x = saved.x, .y = saved.y };
+        const info = monitorInfo(win32.MonitorFromPoint(point, win32.MONITOR_DEFAULTTONULL)) orelse return null;
+        return .{ .saved = saved, .work = info.work };
+    }
+
+    fn fit(self: Placement, frame: win32.RECT) Position {
+        const work = self.work;
+        const width = frame.right - frame.left;
+        const height = frame.bottom - frame.top;
+        return .{
+            .x = @max(work.left, @min(self.saved.x, work.right - width)),
+            .y = @max(work.top, @min(self.saved.y, work.bottom - height)),
+        };
+    }
+};
+
 pub const Window = struct {
     handle: windows.HWND,
+    placement: ?Placement = null,
 
     pub const api = gui.window_api.win32;
 
     const style = win32.WS_CAPTION | win32.WS_SYSMENU | win32.WS_MINIMIZEBOX | win32.WS_CLIPCHILDREN;
 
-    pub fn init(title: [*:0]const u8) !Window {
+    pub fn init(title: [*:0]const u8, previous: ?Position) !Window {
         var name: [windows.PATH_MAX_WIDE:0]u16 = undefined;
         const len = try windows.wtf8ToWtf16Le(&name, std.mem.span(title));
         name[len] = 0;
+
+        // Create on the saved monitor so the first set_scale uses its DPI.
+        // If the monitor is gone, let Windows choose the initial position.
+        const placement = if (previous) |saved| Placement.init(saved) else null;
         const handle = win32.CreateWindowExW(
             0,
             class_name,
             &name,
             style,
-            win32.CW_USEDEFAULT,
-            win32.CW_USEDEFAULT,
+            if (placement) |p| p.work.left else win32.CW_USEDEFAULT,
+            if (placement) |p| p.work.top else win32.CW_USEDEFAULT,
             win32.CW_USEDEFAULT,
             win32.CW_USEDEFAULT,
             null,
@@ -235,7 +286,7 @@ pub const Window = struct {
             instance(),
             null,
         ) orelse return error.WindowCreateFailed;
-        return .{ .handle = handle };
+        return .{ .handle = handle, .placement = placement };
     }
 
     pub fn deinit(self: Window) void {
@@ -276,15 +327,30 @@ pub const Window = struct {
         if (!ok.toBool()) return error.WindowSizeFailed;
     }
 
-    pub fn place(_: Window, previous: ?Position) void {
-        // Use the default placement chosen by CreateWindowExW.
-        std.debug.assert(previous == null);
+    pub fn place(self: Window) void {
+        const placement = self.placement orelse return;
+        var frame: win32.RECT = undefined;
+        if (!win32.GetWindowRect(self.handle, &frame).toBool()) return;
+        const point = placement.fit(frame);
+        const flags = win32.SWP_NOSIZE | win32.SWP_NOZORDER | win32.SWP_NOACTIVATE;
+        _ = win32.SetWindowPos(self.handle, null, point.x, point.y, 0, 0, flags);
     }
 
     pub fn position(self: Window) Position {
-        var rect: win32.RECT = undefined;
-        if (!win32.GetWindowRect(self.handle, &rect).toBool()) return .{ .x = 0, .y = 0 };
-        return .{ .x = rect.left, .y = rect.top };
+        var placement: win32.WINDOWPLACEMENT = undefined;
+        placement.length = @sizeOf(win32.WINDOWPLACEMENT);
+        if (!win32.GetWindowPlacement(self.handle, &placement).toBool()) return .{ .x = 0, .y = 0 };
+
+        // Use the normal frame even if Ctrl+C arrives while minimized.
+        const rect = placement.normal_position;
+        var point = Position{ .x = rect.left, .y = rect.top };
+
+        // WINDOWPLACEMENT uses workspace coordinates. Restore in screen coordinates.
+        if (monitorInfo(win32.MonitorFromWindow(self.handle, win32.MONITOR_DEFAULTTONEAREST))) |info| {
+            point.x += info.work.left - info.monitor.left;
+            point.y += info.work.top - info.monitor.top;
+        }
+        return point;
     }
 };
 
@@ -306,10 +372,46 @@ test "coalesce wakes until the event is consumed" {
     try testing.expect(!(try waker.takePending()));
 }
 
+test "fit the restored frame inside a monitor left of the primary display" {
+    const placement: Placement = .{
+        .saved = .{ .x = -90, .y = 750 },
+        .work = .{ .left = -1200, .top = 40, .right = 0, .bottom = 820 },
+    };
+
+    // Only 90 × 70 pixels remain at the saved position.
+    // Align the 400 × 300 frame with the bottom-right corner.
+    const frame: win32.RECT = .{ .left = 100, .top = 100, .right = 500, .bottom = 400 };
+    try testing.expectEqual(Position{ .x = -400, .y = 520 }, placement.fit(frame));
+
+    // Keep the title bar accessible when the frame exceeds the work area.
+    const large: win32.RECT = .{ .left = 0, .top = 0, .right = 1400, .bottom = 900 };
+    try testing.expectEqual(Position{ .x = -1200, .y = 40 }, placement.fit(large));
+}
+
+test "restore the saved window position" {
+    const loop = try EventLoop.init();
+    defer loop.deinit();
+
+    const work = (monitorInfo(win32.MonitorFromPoint(.{ .x = 0, .y = 0 }, win32.MONITOR_DEFAULTTONULL)) orelse
+        return error.NoPrimaryMonitor).work;
+    const saved: Position = .{ .x = work.left + 32, .y = work.top + 48 };
+    const window = try Window.init("pluview", saved);
+    defer window.deinit();
+    try window.setContentSize(.{ .width = 320, .height = 200 });
+    window.place();
+
+    try testing.expectEqual(saved, window.position());
+}
+
+test "ignore a saved position outside all monitors" {
+    const offscreen: Position = .{ .x = std.math.maxInt(i32), .y = 0 };
+    try testing.expect(Placement.init(offscreen) == null);
+}
+
 test "WM_DPICHANGED uses the suggested position and the editor's physical size" {
     const loop = try EventLoop.init();
     defer loop.deinit();
-    const window = try Window.init("pluview");
+    const window = try Window.init("pluview", null);
     defer window.deinit();
 
     var scale: f64 = 0;
@@ -341,7 +443,7 @@ test "WM_DPICHANGED uses the suggested position and the editor's physical size" 
     }
 }
 
-test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" {
+test "dispatch a pending wake and keep the resized parent alive after Ctrl+C" {
     const Check = struct {
         window: Window,
         wakes: usize = 0,
@@ -363,7 +465,7 @@ test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" 
 
     const loop = try EventLoop.init();
     defer loop.deinit();
-    const window = try Window.init("pluview");
+    const window = try Window.init("pluview", null);
     defer window.deinit();
     try window.setContentSize(.{ .width = 320, .height = 200 });
     const parent = try window.parent();
@@ -375,7 +477,7 @@ test "dispatch a pending wake and keep the resized parent alive after WM_CLOSE" 
     defer waker.deinit();
     var check: Check = .{ .window = window };
     waker.wake();
-    try testing.expect(win32.PostMessageW(window.handle, win32.WM_CLOSE, 0, 0).toBool());
+    try testing.expect(consoleHandler(win32.CTRL_C_EVENT).toBool());
     try EventLoop.pump(waker, &check, Check.onWake);
     try testing.expectEqual(1, check.wakes);
     try testing.expect(check.resized);

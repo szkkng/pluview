@@ -7,23 +7,9 @@ const Session = @import("Session.zig");
 const platform = @import("platform.zig");
 const state = @import("state.zig");
 
-const usage = if (platform.supports_state)
-    "Usage: pluview [--state <path>] <plugin.clap> [plugin-id]\n"
-else
-    "Usage: pluview <plugin.clap> [plugin-id]\n";
+const usage = "Usage: pluview [--state <path>] <plugin.clap> [plugin-id]\n";
 
-const help = if (platform.supports_state) preview_help else usage ++
-    \\
-    \\Preview a CLAP editor. By default, pluview opens the first plugin.
-    \\If the ID doesn't match, pluview lists the available plugins.
-    \\
-    \\Examples:
-    \\  pluview gain.clap
-    \\  pluview effects.clap com.example.reverb
-    \\
-;
-
-const preview_help = usage ++
+const help = usage ++
     \\
     \\Preview a CLAP editor. By default, pluview opens the first plugin.
     \\If the ID doesn't match, pluview lists the available plugins.
@@ -52,11 +38,6 @@ pub fn main(init: std.process.Init) !u8 {
         },
         .preview => |options| options,
     };
-
-    if (!platform.supports_state and options.state_path != null) {
-        std.debug.print("error: --state is not supported on this platform\n" ++ usage, .{});
-        return 2;
-    }
 
     const app = platform.App.init();
     defer app.deinit();

@@ -17,7 +17,7 @@ pub fn run(plugin: *const Plugin, host: *Host, previous: ?Position) !?Position {
     const loop = try platform.EventLoop.init();
     defer loop.deinit();
 
-    const window = try platform.Window.init(plugin.descriptor.name);
+    const window = try platform.Window.init(plugin.descriptor.name, previous);
     defer window.deinit();
     const editor = try plugin.createEditor(platform.Window.api);
     defer editor.destroy();
@@ -33,7 +33,7 @@ pub fn run(plugin: *const Plugin, host: *Host, previous: ?Position) !?Position {
     host.resize_handler = .{ .context = &session, .apply = resize };
     defer host.resize_handler = null;
 
-    window.place(previous);
+    window.place();
     const parent = try window.parent();
     try editor.setParent(&parent);
     if (host.isEditorClosed()) return null;

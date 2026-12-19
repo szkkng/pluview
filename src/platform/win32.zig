@@ -7,6 +7,13 @@ pub extern "kernel32" fn GetThreadErrorMode() callconv(.winapi) u32;
 
 pub extern "kernel32" fn SetThreadErrorMode(new_mode: u32, old_mode: ?*u32) callconv(.winapi) windows.BOOL;
 
+pub const CTRL_C_EVENT = 0;
+
+pub extern "kernel32" fn SetConsoleCtrlHandler(
+    handler: *const fn (event: u32) callconv(.winapi) windows.BOOL,
+    add: windows.BOOL,
+) callconv(.winapi) windows.BOOL;
+
 pub const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR = 0x100;
 pub const LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800;
 
@@ -52,6 +59,7 @@ pub const WNDCLASSW = extern struct {
     name: windows.LPCWSTR,
 };
 
+pub const POINT = extern struct { x: i32, y: i32 };
 pub const RECT = extern struct { left: i32, top: i32, right: i32, bottom: i32 };
 
 pub const MSG = extern struct {
@@ -60,7 +68,7 @@ pub const MSG = extern struct {
     wparam: usize,
     lparam: isize,
     time: u32,
-    point: extern struct { x: i32, y: i32 },
+    point: POINT,
 };
 
 pub const IDC_ARROW: windows.LPCWSTR = @ptrFromInt(32512);
@@ -100,6 +108,15 @@ pub extern "user32" fn CreateWindowExW(
 
 pub extern "user32" fn DestroyWindow(hwnd: windows.HWND) callconv(.winapi) windows.BOOL;
 
+pub extern "user32" fn FindWindowExW(
+    parent: ?windows.HWND,
+    after: ?windows.HWND,
+    class_name: ?windows.LPCWSTR,
+    window_name: ?windows.LPCWSTR,
+) callconv(.winapi) ?windows.HWND;
+
+pub extern "user32" fn GetWindowThreadProcessId(hwnd: windows.HWND, process_id: *u32) callconv(.winapi) u32;
+
 pub const SW_SHOW = 5;
 pub const SW_HIDE = 0;
 
@@ -117,6 +134,35 @@ pub extern "user32" fn AdjustWindowRectExForDpi(
     dpi: u32,
 ) callconv(.winapi) windows.BOOL;
 
+pub const HMONITOR = *opaque {};
+pub const MONITOR_DEFAULTTONULL = 0;
+pub const MONITOR_DEFAULTTONEAREST = 2;
+
+pub const MONITORINFO = extern struct {
+    size: u32,
+    monitor: RECT,
+    work: RECT,
+    flags: u32,
+};
+
+pub extern "user32" fn MonitorFromPoint(point: POINT, flags: u32) callconv(.winapi) ?HMONITOR;
+
+pub extern "user32" fn MonitorFromWindow(hwnd: windows.HWND, flags: u32) callconv(.winapi) ?HMONITOR;
+
+pub extern "user32" fn GetMonitorInfoW(monitor: HMONITOR, info: *MONITORINFO) callconv(.winapi) windows.BOOL;
+
+pub const WINDOWPLACEMENT = extern struct {
+    length: u32,
+    flags: u32,
+    show_cmd: u32,
+    min_position: POINT,
+    max_position: POINT,
+    normal_position: RECT,
+};
+
+pub extern "user32" fn GetWindowPlacement(hwnd: windows.HWND, placement: *WINDOWPLACEMENT) callconv(.winapi) windows.BOOL;
+
+pub const SWP_NOSIZE = 0x0001;
 pub const SWP_NOMOVE = 0x0002;
 pub const SWP_NOZORDER = 0x0004;
 pub const SWP_NOACTIVATE = 0x0010;
