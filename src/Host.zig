@@ -40,7 +40,7 @@ pub fn interface(self: *Host) clap.Host {
         .name = "pluview",
         .vendor = "Kengo Suzuki",
         .url = null,
-        .version = "0.0.0",
+        .version = @import("build.zig.zon").version,
         .getExtension = getExtension,
         .requestRestart = ignoreProcessingRequest,
         .requestProcess = ignoreProcessingRequest,

@@ -12,6 +12,9 @@ pub fn build(b: *std.Build) void {
     });
     const clap = b.dependency("clap_zig", .{});
     app.addImport("clap", clap.module("clap_zig"));
+    app.addAnonymousImport("build.zig.zon", .{
+        .root_source_file = b.path("build.zig.zon"),
+    });
 
     switch (target.result.os.tag) {
         .macos => {
