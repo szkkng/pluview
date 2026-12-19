@@ -2,7 +2,7 @@
     .name = .pluview,
     .version = "0.1.0-dev",
     .fingerprint = 0xe0b9db59e12af139, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.18.0-dev.1831+81d360e8c",
+    .minimum_zig_version = "0.18.0-dev.1851+6d8f45aa1",
     .dependencies = .{
         .clap_zig = .{
             .url = "git+https://github.com/szkkng/clap-zig#dee2ea21b930cceeb378b6ed4f99255323ac9b58",
