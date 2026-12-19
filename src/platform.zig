@@ -3,7 +3,7 @@
 const std = @import("std");
 const testing = std.testing;
 
-const impl = switch (@import("builtin").os.tag) {
+const impl = switch (@import("builtin").target.os.tag) {
     .macos => @import("platform/macos.zig"),
     .windows => @import("platform/windows.zig"),
     else => @compileError("unsupported platform"),

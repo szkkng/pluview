@@ -80,7 +80,7 @@ pub const MainThreadWaker = struct {
 
     pub fn wake(self: MainThreadWaker) void {
         const status = ntdll.NtSetEvent(self.event, null);
-        std.debug.assert(status == .SUCCESS);
+        std.lang.assert(status == .SUCCESS);
     }
 
     fn takePending(self: MainThreadWaker) !bool {

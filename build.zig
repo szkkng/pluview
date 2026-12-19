@@ -1,4 +1,5 @@
 const std = @import("std");
+const rc = @import("rc");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -21,6 +22,17 @@ pub fn build(b: *std.Build) void {
         .windows => {
             app.linkSystemLibrary("kernel32", .{});
             app.linkSystemLibrary("user32", .{});
+
+            const resources: rc.Compiler = .init(b, b.dependency("rc", .{}), .{
+                .target = target,
+                .optimize = optimize,
+                .rc_files = &.{},
+                .manifest = .{
+                    .file = b.path("src/platform/pluview.manifest"),
+                    .for_dll = false,
+                },
+            });
+            app.addObjectFile(resources.getObjectFile());
         },
         else => @panic("pluview requires macOS or Windows"),
     }
@@ -28,7 +40,6 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{
         .name = "pluview",
         .root_module = app,
-        .win32_manifest = b.path("src/platform/pluview.manifest"),
     });
     b.installArtifact(exe);
 
@@ -37,13 +48,15 @@ pub fn build(b: *std.Build) void {
     b.step("run", "Run pluview").dependOn(&run.step);
 
     const unit_tests = b.addTest(.{ .root_module = app });
-    unit_tests.win32_manifest = exe.win32_manifest;
     const tests = b.addRunArtifact(unit_tests);
     b.step("test", "Run pluview tests").dependOn(&tests.step);
 
-    if (!b.isRoot()) return;
+    // Skip the lazy linter import at comptime when pluview is a dependency.
+    if (@This() != @import("root").root) return;
+    const lint = b.step("lint", "Lint Zig sources");
+    const dependency = b.dependencyStep(lint, "zlinter", .{ .optimize = .safe }) orelse return;
     const zlinter = b.lazyImport(@This(), "zlinter") orelse return;
-    var linter = zlinter.builder(b, .{});
+    var linter = zlinter.builder(b, dependency);
     linter.addRule(.{ .builtin = .field_naming }, .{
         .error_field_min_len = .off,
         .error_field_max_len = .off,
@@ -75,5 +88,5 @@ pub fn build(b: *std.Build) void {
     linter.addRule(.{ .builtin = .require_fmt }, .{});
     linter.addRule(.{ .builtin = .require_labeled_continue }, .{});
     linter.addRule(.{ .builtin = .switch_case_ordering }, .{});
-    b.step("lint", "Lint Zig sources").dependOn(linter.build());
+    lint.dependOn(linter.build());
 }

@@ -9,7 +9,9 @@ depend on audio.
 ## Requirements
 
 - macOS / Windows
-- Zig 0.17.1
+- Zig 0.18.0-dev (see [build.zig.zon](build.zig.zon) for the exact version)
+
+For Zig 0.17.1, use the [zig-0.17.x](https://github.com/szkkng/pluview/tree/zig-0.17.x) branch.
 
 ## Build and run
 

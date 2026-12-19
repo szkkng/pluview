@@ -2,15 +2,19 @@
     .name = .pluview,
     .version = "0.0.0",
     .fingerprint = 0xe0b9db59e12af139, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.17.1",
+    .minimum_zig_version = "0.18.0-dev.1831+81d360e8c",
     .dependencies = .{
         .clap_zig = .{
-            .url = "git+https://github.com/szkkng/clap-zig?ref=zig-0.17.x#98f206433e53643a3a6bc471cb005e205d70d312",
-            .hash = "clap_zig-0.1.1-R8InxB6qAAAMK5AA_fwjQAQLoQMVqbxpGjKUz_EESn19",
+            .url = "git+https://github.com/szkkng/clap-zig#467357cc57deeb1044136333b9550b8cba54014a",
+            .hash = "clap_zig-0.0.0-R8InxO-qAADbQK2WuYlm4bap61EtRNTcpwSXlw1ayMW1",
+        },
+        .rc = .{
+            .url = "git+https://codeberg.org/ziglang/rc#f71a274b4848f9dac14fe70489796bfe1c9af8a4",
+            .hash = "rc-2.0.0-dev.4-rMftL4KFAADVd8T9Rkg0bf-Q6VwJ2L4vyBUMscWFl2ae",
         },
         .zlinter = .{
-            .url = "git+https://github.com/kurtwagner/zlinter?ref=0.17.x#13c9aa94ce82d060af66f72dc9b69cc3afc0ea3d",
-            .hash = "zlinter-0.0.1-OjQ08b1sFgBvVWCbfIWjwfgKw7zQ9FjKOWOeuZIj6X0z",
+            .url = "git+https://github.com/kurtwagner/zlinter?ref=master#277c06f746b414b8dfba3c7ace031568aa71bcff",
+            .hash = "zlinter-0.0.1-OjQ08SHjFgAWFDVqFEoq-M4-4p-7hQ4bjBmkreK8q7SE",
             .lazy = true,
         },
     },

@@ -1,8 +1,9 @@
 const std = @import("std");
+const is_x86_64 = @import("builtin").target.cpu.arch == .x86_64;
 
 pub const Id = *anyopaque;
 pub const Sel = *opaque {};
-pub const Bool = if (@import("builtin").cpu.arch == .x86_64) i8 else bool;
+pub const Bool = if (is_x86_64) i8 else bool;
 pub const no: Bool = if (Bool == bool) false else 0;
 pub const yes: Bool = if (Bool == bool) true else 1;
 
@@ -55,13 +56,13 @@ pub fn msg(
     comptime name: [:0]const u8,
     args: anytype,
 ) Result {
-    comptime std.debug.assert(std.mem.countScalar(u8, name, ':') == args.len);
+    comptime std.lang.assert(std.mem.countScalar(u8, name, ':') == args.len);
 
     const values = .{ receiver, sel_registerName(name) } ++ args;
     const types = @typeInfo(@TypeOf(values)).@"struct".field_types;
     const Signature = @Fn(types, &@splat(.{}), Result, .{ .@"callconv" = .c });
     // On Intel Macs, large structs such as NSRect use a hidden return pointer.
-    const send: *const Signature = if (comptime @import("builtin").cpu.arch == .x86_64 and @sizeOf(Result) > 16)
+    const send: *const Signature = if (comptime is_x86_64 and @sizeOf(Result) > 16)
         @ptrCast(&objc_msgSend_stret)
     else
         @ptrCast(&objc_msgSend);
