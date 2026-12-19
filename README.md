@@ -8,10 +8,8 @@ depend on audio.
 
 ## Requirements
 
-- macOS
+- macOS / Windows
 - Zig 0.17.1
-
-Windows support is in progress.
 
 ## Build and run
 
@@ -54,7 +52,8 @@ Add a `preview` step to `build.zig`. This example assumes your build
 installs the plugin to `zig-out/MyPlugin.clap`.
 
 ```zig
-if (b.graph.host.result.os.tag == .macos) {
+const os = b.graph.host.result.os.tag;
+if (os == .macos or os == .windows) {
     const pluview = b.dependency("pluview", .{
         .target = b.graph.host,
         .optimize = .safe,
@@ -63,7 +62,13 @@ if (b.graph.host.result.os.tag == .macos) {
     const preview = b.addRunArtifact(pluview);
     preview.step.dependOn(b.getInstallStep());
     preview.addArgs(&.{ "--state", ".zig-cache/MyPlugin.state" });
-    preview.addDirectoryArg2(b.graph.path(.install_prefix, "MyPlugin.clap"), .{});
+
+    const plugin = b.graph.path(.install_prefix, "MyPlugin.clap");
+    if (os == .macos) {
+        preview.addDirectoryArg2(plugin, .{});
+    } else {
+        preview.addFileArg(plugin);
+    }
     b.step("preview", "Open the CLAP editor").dependOn(&preview.step);
 }
 ```
