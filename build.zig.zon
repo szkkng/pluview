@@ -1,6 +1,6 @@
 .{
     .name = .pluview,
-    .version = "0.0.0",
+    .version = "0.1.0-dev",
     .fingerprint = 0xe0b9db59e12af139, // Changing this has security and trust implications.
     .minimum_zig_version = "0.18.0-dev.1831+81d360e8c",
     .dependencies = .{
