@@ -5,6 +5,8 @@ A minimal UI previewer for [CLAP](https://github.com/free-audio/clap) plugins.
 pluview opens your plugin's editor in a native window without processing
 audio. It's designed for quick UI checks on macOS and Windows.
 
+![pluview demo](./demo.gif)
+
 ## Usage
 
 ```bash
